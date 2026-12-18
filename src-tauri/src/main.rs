@@ -141,6 +141,19 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
     .always_on_top(true)
     .skip_taskbar(true)
     .disable_drag_drop_handler();
+    #[cfg(all(feature = "smoke-test", target_os = "macos"))]
+    let builder =
+        builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    #[cfg(feature = "smoke-test")]
+    let builder = builder.on_document_title_changed(move |window, title| {
+        if let Some(check) = title.strip_prefix("fixture-failed-") {
+            eprintln!(
+                "Hidden WebView session {id} failed check {}",
+                check.parse::<u32>().unwrap_or_default()
+            );
+            window.app_handle().exit(1);
+        }
+    });
     let editor = builder.inner_size(848., 744.).build();
     let Ok(editor) = editor else {
         state.release(id);
@@ -217,14 +230,6 @@ async fn reveal(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Re
     #[cfg(feature = "smoke-test")]
     if cfg!(feature = "smoke-test") {
         state.access(window.label(), id, |_| Ok(()))?;
-        #[cfg(target_os = "macos")]
-        {
-            // Exercise AppKit positioning without ever presenting a capture window.
-            platform::place(&window, 0)?;
-            window
-                .set_size(tauri::LogicalSize::new(848., 744.))
-                .map_err(|_| "window")?;
-        }
         return window.eval(include_str!("smoke.js")).map_err(|_| "window");
     }
     #[cfg(target_os = "macos")]

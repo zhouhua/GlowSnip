@@ -18,6 +18,8 @@ export type Edit = { region: Region | null; marks: Mark[]; revision: number; red
 export type Action =
   | { op: 'select'; value: Region }
   | { op: 'draw'; value: Mark }
+  | { op: 'replace'; value: { index: number; mark: Mark } }
+  | { op: 'delete'; value: number }
   | { op: 'undo' | 'redo' }
 
 export const native = {

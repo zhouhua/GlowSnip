@@ -5,12 +5,20 @@ pub static DIALOG_DISMISSED: std::sync::atomic::AtomicBool =
 pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
-    WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+    let _fixture = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
         .visible(false)
         .focused(false)
         .build()?;
     let handle = app.handle().clone();
     std::thread::spawn(move || {
+        // Exercise AppKit positioning on the hidden launcher. Its asynchronous
+        // resize notifications must not change the editor's fixed 2x mapping.
+        #[cfg(target_os = "macos")]
+        if platform::place(&_fixture, 0).is_err() {
+            eprintln!("Fixture positioning failed");
+            handle.exit(1);
+            return;
+        }
         if let Err(e) = open_session(&handle, Source::Grid, true) {
             eprintln!("Fixture startup failed: {e}");
             handle.exit(1);

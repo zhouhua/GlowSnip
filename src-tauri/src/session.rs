@@ -22,7 +22,7 @@ impl Region {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
     Arrow,
@@ -32,7 +32,7 @@ pub enum Tool {
     Cover,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct Mark {
     pub tool: Tool,
     pub color: u32,
@@ -40,6 +40,23 @@ pub struct Mark {
     pub points: Vec<[u32; 2]>,
     #[serde(default)]
     pub breaks: Vec<usize>,
+}
+
+impl Mark {
+    fn valid(&self, width: u32, height: u32) -> bool {
+        self.color <= 0xffffff
+            && (1..=96).contains(&self.weight)
+            && (2..=32768).contains(&self.points.len())
+            && match (self.tool, self.points.as_slice()) {
+                (Tool::Pen, _) => true,
+                (Tool::Arrow, [a, b]) => self.breaks.is_empty() && a != b,
+                (_, [[x, y], [a, b]]) => self.breaks.is_empty() && x != a && y != b,
+                _ => false,
+            }
+            && self.breaks.iter().all(|&i| i > 0 && i < self.points.len())
+            && self.breaks.windows(2).all(|w| w[0] < w[1])
+            && self.points.iter().all(|[x, y]| *x <= width && *y <= height)
+    }
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -55,14 +72,35 @@ pub struct Edit {
 pub enum Action {
     Select(Region),
     Draw(Mark),
+    Replace { index: usize, mark: Mark },
+    Delete(usize),
     Undo,
     Redo,
 }
 
-#[derive(Clone, Copy)]
+// Each operation stores its inverse. Indices are stable at the matching revision,
+// including when an undo restores an object underneath another one.
 enum Step {
-    Crop(Option<Region>, Region),
-    Stroke,
+    Crop(Option<Region>),
+    Insert(usize, Mark),
+    Replace(usize, Mark),
+    Remove(usize),
+}
+
+impl Step {
+    fn apply(self, edit: &mut Edit) -> Self {
+        match self {
+            Self::Crop(region) => Self::Crop(std::mem::replace(&mut edit.region, region)),
+            Self::Insert(index, mark) => {
+                edit.marks.insert(index, mark);
+                Self::Remove(index)
+            }
+            Self::Remove(index) => Self::Insert(index, edit.marks.remove(index)),
+            Self::Replace(index, mark) => {
+                Self::Replace(index, std::mem::replace(&mut edit.marks[index], mark))
+            }
+        }
+    }
 }
 
 pub struct Session {
@@ -71,7 +109,6 @@ pub struct Session {
     pub edit: Edit,
     steps: Vec<Step>,
     future: Vec<Step>,
-    removed: Vec<Mark>,
 }
 
 impl Session {
@@ -82,7 +119,6 @@ impl Session {
             edit: Edit::default(),
             steps: vec![],
             future: vec![],
-            removed: vec![],
         }
     }
 
@@ -95,45 +131,43 @@ impl Session {
         match action {
             Action::Undo => {
                 let step = self.steps.pop().ok_or("empty")?;
-                match step {
-                    Step::Crop(before, _) => s.region = before,
-                    Step::Stroke => self.removed.push(s.marks.pop().ok_or("empty")?),
-                }
-                self.future.push(step)
+                self.future.push(step.apply(s))
             }
             Action::Redo => {
                 let step = self.future.pop().ok_or("empty")?;
-                match step {
-                    Step::Crop(_, after) => s.region = Some(after),
-                    Step::Stroke => s.marks.push(self.removed.pop().ok_or("empty")?),
-                }
-                self.steps.push(step)
+                self.steps.push(step.apply(s))
             }
             other => {
-                match other {
+                let step = match other {
                     Action::Select(r) if r.inside(w, h) => {
                         if Some(r) == s.region {
                             return Ok(s.clone());
                         }
-                        self.steps.push(Step::Crop(s.region, r));
-                        s.region = Some(r);
+                        Step::Crop(Some(r))
                     }
                     Action::Draw(m)
-                        if s.region.is_some()
-                            && (1..=96).contains(&m.weight)
-                            && (2..=32768).contains(&m.points.len())
-                            && s.marks.len() < 512
-                            && m.breaks.iter().all(|&i| i > 0 && i < m.points.len())
-                            && m.breaks.windows(2).all(|w| w[0] < w[1])
-                            && m.points.iter().all(|[x, y]| *x <= w && *y <= h) =>
+                        if s.region.is_some() && m.valid(w, h) && s.marks.len() < 512 =>
                     {
-                        self.steps.push(Step::Stroke);
-                        s.marks.push(m);
+                        Step::Insert(s.marks.len(), m)
                     }
+                    Action::Replace { index, mark } if s.region.is_some() && mark.valid(w, h) => {
+                        let old = s.marks.get(index).ok_or("invalid")?;
+                        if old.tool != mark.tool
+                            || old.breaks != mark.breaks
+                            || old.points.len() != mark.points.len()
+                        {
+                            return Err("invalid");
+                        }
+                        if old == &mark {
+                            return Ok(s.clone());
+                        }
+                        Step::Replace(index, mark)
+                    }
+                    Action::Delete(i) if s.region.is_some() && i < s.marks.len() => Step::Remove(i),
                     _ => return Err("invalid"),
-                }
+                };
+                self.steps.push(step.apply(s));
                 self.future.clear();
-                self.removed.clear();
             }
         }
         s.redo = !self.future.is_empty();
@@ -404,5 +438,104 @@ mod tests {
         assert_eq!(out.get_pixel(20, 30).0, [0, 0, 0, 255]);
         s.apply(2, Action::Undo).unwrap();
         assert!(s.render(3).unwrap().pixels().all(|color| *color == paper));
+    }
+
+    fn layered() -> Session {
+        let mut s = Session::new(1, RgbaImage::from_pixel(30, 30, image::Rgba([255; 4])));
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 0,
+                y: 0,
+                w: 30,
+                h: 30,
+            }),
+        )
+        .unwrap();
+        for (offset, color) in [(2, 0xff0000), (6, 0x0000ff)] {
+            s.apply(
+                s.edit.revision,
+                Action::Draw(Mark {
+                    tool: Tool::Cover,
+                    color,
+                    weight: 2,
+                    points: vec![[offset, offset], [15, 15]],
+                    breaks: vec![],
+                }),
+            )
+            .unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn editing_and_restoring_a_lower_layer_keeps_order_and_pixels() {
+        let mut s = layered();
+        let original = s.render(3).unwrap();
+        let mut mark = s.edit.marks[0].clone();
+        mark.points = vec![[4, 4], [21, 21]];
+        mark.color = 0x00ff00;
+        s.apply(3, Action::Replace { index: 0, mark }).unwrap();
+        let edited = s.render(4).unwrap();
+        assert_eq!(edited.get_pixel(3, 3).0, [255; 4]);
+        assert_eq!(edited.get_pixel(17, 17).0, [0, 255, 0, 255]);
+        assert_eq!(edited.get_pixel(8, 8).0, [0, 0, 255, 255]);
+        s.apply(4, Action::Delete(0)).unwrap();
+        let removed = s.render(5).unwrap();
+        assert_eq!(removed.get_pixel(17, 17).0, [255; 4]);
+        assert_eq!(removed.get_pixel(8, 8).0, [0, 0, 255, 255]);
+        for (action, expected) in [
+            (Action::Undo, &edited),
+            (Action::Undo, &original),
+            (Action::Redo, &edited),
+            (Action::Redo, &removed),
+        ] {
+            s.apply(s.edit.revision, action).unwrap();
+            assert_eq!(&s.render(s.edit.revision).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn bad_edits_and_noops_do_not_erase_redo_or_mutate_layers() {
+        let mut s = layered();
+        s.apply(3, Action::Undo).unwrap();
+        let mark = s.edit.marks[0].clone();
+        let replace = |mark| Action::Replace { index: 0, mark };
+        assert_eq!(s.apply(3, Action::Delete(0)).unwrap_err(), "stale");
+        for bad in [
+            Action::Delete(1),
+            Action::Replace {
+                index: usize::MAX,
+                mark: mark.clone(),
+            },
+            replace(Mark {
+                points: vec![[1, 1], [31, 31]],
+                ..mark.clone()
+            }),
+            replace(Mark {
+                points: vec![[3, 3], [3, 9]],
+                ..mark.clone()
+            }),
+            replace(Mark {
+                weight: 0,
+                ..mark.clone()
+            }),
+            replace(Mark {
+                color: 0x1000000,
+                ..mark.clone()
+            }),
+            replace(Mark {
+                tool: Tool::Arrow,
+                ..mark.clone()
+            }),
+        ] {
+            assert_eq!(s.apply(4, bad).unwrap_err(), "invalid");
+        }
+        let noop = s.apply(4, replace(mark.clone())).unwrap();
+        assert_eq!(noop.revision, 4);
+        assert_eq!(noop.marks, vec![mark]);
+        assert!(noop.redo);
+        assert!(!s.apply(4, Action::Delete(0)).unwrap().redo);
+        assert_eq!(s.apply(5, Action::Redo).unwrap_err(), "empty");
     }
 }

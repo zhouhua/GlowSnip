@@ -352,9 +352,6 @@ dialog .primary {
 .spot {
   box-shadow: 0 0 0 120vmax rgb(0 0 0 / 35%);
 }
-.movable {
-  cursor: move;
-}
 .light {
   inset: 0;
   transition: opacity 0.16s;
@@ -603,4 +600,33 @@ dialog .primary {
   .light {
     animation: none;
   }
+}
+
+.stage .spot {
+  pointer-events: none;
+}
+.crop-hit {
+  fill: transparent;
+  pointer-events: fill;
+  cursor: move;
+}
+.object {
+  pointer-events: visiblePainted;
+  cursor: grab;
+}
+.object .hit-area {
+  opacity: 0;
+  pointer-events: stroke;
+}
+.object-controls {
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px #14162e99);
+}
+.object-controls circle {
+  pointer-events: all;
+  fill: white;
+  stroke: #6366f1;
+}
+.properties .remove-mark {
+  color: #e0464e;
 }

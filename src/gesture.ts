@@ -8,6 +8,7 @@ export type Gesture = {
   origin: Region | null
   side: string
   mark?: Mark
+  editing?: { index: number; anchor: string }
 }
 
 function inside([x, y]: Point, r: Region) {

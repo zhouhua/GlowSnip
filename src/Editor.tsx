@@ -1,4 +1,5 @@
 import {
+  cloneElement,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,6 +15,7 @@ import {
   Redo2,
   RectangleHorizontal,
   Square,
+  Trash2,
   Undo2,
   X,
 } from 'lucide-react'
@@ -33,6 +35,7 @@ import {
 } from './geometry'
 import { errorText, mod, t } from './strings'
 
+import { anchors, bounds, transform } from './markEditing'
 import { extend, movement, type Gesture } from './gesture'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0')
@@ -43,7 +46,7 @@ const tools = [
   ['pen', Pencil, t('画笔', 'Pen')],
   ['cover', Square, t('实色遮挡', 'Redact')],
 ] as const
-function Shape({ mark: m }: { mark: Mark }) {
+function shape(m: Mark) {
   const [x, y] = m.points[0],
     [a, b] = m.points[m.points.length - 1]
   const r = region([x, y], [a, b]),
@@ -82,6 +85,37 @@ function Shape({ mark: m }: { mark: Mark }) {
       return <path {...style} d={'M' + x + ' ' + y + 'L' + a + ' ' + b + tip(-0.48) + tip(0.48)} />
     }
   }
+}
+
+function MarkControls({ mark, scale, index }: { mark: Mark; scale: number; index: number }) {
+  const box = bounds(mark)
+  return (
+    <g className="object-controls" data-mark={index}>
+      {mark.tool !== 'arrow' && (
+        <rect
+          x={box.x}
+          y={box.y}
+          width={box.w}
+          height={box.h}
+          fill="none"
+          stroke="white"
+          strokeWidth={scale}
+          strokeDasharray={4 * scale + ' ' + 3 * scale}
+        />
+      )}
+      {anchors(mark, box).map(([key, [x, y]]) => (
+        <circle
+          key={key}
+          data-anchor={key}
+          cx={x}
+          cy={y}
+          r={4 * scale}
+          strokeWidth={1.5 * scale}
+          style={{ cursor: mark.tool === 'arrow' ? 'crosshair' : key + '-resize' }}
+        />
+      ))}
+    </g>
+  )
 }
 
 function Magnifier({
@@ -137,6 +171,9 @@ export function Editor({ id }: { id: number }) {
   const active = useRef<Gesture | undefined>(undefined)
   const [drag, setDrag] = useState<Gesture>()
   const [tool, setTool] = useState<Tool>()
+  const [focus, setFocus] = useState<number>()
+  const current = focus === undefined ? undefined : data.marks[focus]
+  const mode = current?.tool ?? tool
   const [weight, setWeight] = useState(3)
   const [color, setColor] = useState(palette[0])
   const [glow, setGlow] = useState(true)
@@ -158,7 +195,7 @@ export function Editor({ id }: { id: number }) {
         h: selected.h / sy,
       }
     : undefined
-  const bar = rect ? position(rect, width, height, !!tool) : null
+  const bar = rect ? position(rect, width, height, !!mode) : null
   const style = { left: view.x, top: view.y, width: view.w, height: view.h }
   const project = (x: number, y: number) => toPixel([x, y], view, meta!)
   const hideTools = !!drag || !data.region
@@ -192,17 +229,29 @@ export function Editor({ id }: { id: number }) {
     try {
       const next = await native.edit(id, data.revision, action)
       setData(next)
+      if (action.op !== 'replace') setFocus(undefined)
       if (!next.region) {
         setTool(undefined)
         setHover(undefined)
       }
     } catch (e) {
-      if (e !== 'empty') setError(errorText(e))
+      if (e !== 'empty')
+        setError(
+          e === 'invalid' ? t('无法应用这次编辑。', 'Cannot apply this edit.') : errorText(e),
+        )
     } finally {
       setDraft(undefined)
       setDrag(undefined)
       locked.current = false
     }
+  }
+  function changeStyle(style: { color: number } | { weight: number }) {
+    if (current && focus !== undefined) {
+      const patch =
+        'weight' in style ? { weight: Math.max(1, Math.round(style.weight * sx)) } : style
+      void apply({ op: 'replace', value: { index: focus, mark: { ...current, ...patch } } })
+    } else if ('weight' in style) setWeight(style.weight)
+    else setColor(style.color)
   }
   async function output(save: boolean) {
     if (!data.region || active.current || locked.current) return
@@ -222,12 +271,19 @@ export function Editor({ id }: { id: number }) {
   function start(e: ReactPointer<HTMLDivElement>) {
     if (e.button !== 0 || !meta || locked.current || active.current) return
     const p = project(e.clientX, e.clientY)
-    const side = (e.target as HTMLElement).dataset.side ?? ''
+    const target = e.target as HTMLElement | SVGElement
+    const side = target.dataset.side ?? ''
+    const hit = target.closest('[data-mark]')?.getAttribute('data-mark')
+    const editing =
+      hit != null && !(e.altKey && tool)
+        ? { index: Number(hit), anchor: target.dataset.anchor ?? '' }
+        : undefined
     const origin = data.region
     if (!side && !contains(view, [e.clientX, e.clientY])) return
     if (origin && !side && !contains(origin, p)) return
+    setFocus(editing?.index)
     const mark =
-      tool && origin && !side
+      tool && origin && !side && !editing
         ? { tool, color, weight: Math.max(1, Math.round(weight * sx)), points: [p, p] }
         : undefined
     e.preventDefault()
@@ -236,7 +292,7 @@ export function Editor({ id }: { id: number }) {
     } catch {
       /* Window listeners still own this gesture. */
     }
-    const g = { pointer: e.pointerId, start: p, last: p, origin, side, mark }
+    const g = { pointer: e.pointerId, start: p, last: p, origin, side, mark, editing }
     active.current = g
     setDrag(g)
     setCursor([e.clientX, e.clientY])
@@ -272,13 +328,27 @@ export function Editor({ id }: { id: number }) {
       mark,
     } = g
     const next = { ...g, last: p }
+    if (g.editing && origin) {
+      const { index, anchor } = g.editing
+      const original = data.marks[index]
+      const value = transform(original, origin, anchor, p[0] - x, p[1] - y)
+      if (done) {
+        if (value === original) abortDrag()
+        else void apply({ op: 'replace', value: { index, mark: value } })
+      } else {
+        next.mark = value
+        active.current = next
+        setDrag(next)
+      }
+      return
+    }
     if (mark && origin) {
       const m = extend(mark, origin, g.last, p)
       if (done) {
         const [a, b] = m.points[m.points.length - 1]
         if (
           (x === a && y === b && m.tool !== 'pen') ||
-          (m.tool === 'cover' && (x === a || y === b))
+          (!['pen', 'arrow'].includes(m.tool) && (x === a || y === b))
         )
           abortDrag()
         else void apply({ op: 'draw', value: m })
@@ -338,7 +408,7 @@ export function Editor({ id }: { id: number }) {
       document.removeEventListener('visibilitychange', hidden)
     }
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || !meta) return
       const k = e.key.toLowerCase(),
@@ -365,18 +435,22 @@ export function Editor({ id }: { id: number }) {
         void apply({ op: e.shiftKey ? 'redo' : 'undo' })
         return
       }
+      if (focus !== undefined && (k === 'delete' || k === 'backspace')) {
+        e.preventDefault()
+        void apply({ op: 'delete', value: focus })
+        return
+      }
       if (data.region && k.startsWith('arrow')) {
         e.preventDefault()
         const d = e.shiftKey ? 10 : 1
-        void apply({
-          op: 'select',
-          value: move(
-            data.region,
-            d * (Number(k === 'arrowright') - Number(k === 'arrowleft')),
-            d * (Number(k === 'arrowdown') - Number(k === 'arrowup')),
-            meta,
-          ),
-        })
+        const dx = d * (Number(k === 'arrowright') - Number(k === 'arrowleft'))
+        const dy = d * (Number(k === 'arrowdown') - Number(k === 'arrowup'))
+        if (current && focus !== undefined) {
+          void apply({
+            op: 'replace',
+            value: { index: focus, mark: transform(current, data.region, '', dx, dy) },
+          })
+        } else void apply({ op: 'select', value: move(data.region, dx, dy, meta) })
       }
     }
     window.addEventListener('keydown', keys)
@@ -388,7 +462,10 @@ export function Editor({ id }: { id: number }) {
       className="editor"
       onContextMenu={(e) => {
         e.preventDefault()
-        if (tool) {
+        if (focus !== undefined || active.current?.editing) {
+          abortDrag()
+          setFocus(undefined)
+        } else if (tool) {
           abortDrag()
           setTool(undefined)
         } else close()
@@ -399,8 +476,15 @@ export function Editor({ id }: { id: number }) {
         onPointerDown={start}
         onPointerMove={hoverAt}
         onDragStart={(e) => e.preventDefault()}
-        onDoubleClick={() => {
-          if (!tool) void output(false)
+        onDoubleClick={(e) => {
+          if (
+            !tool &&
+            focus === undefined &&
+            data.region &&
+            !(e.target as Element).closest('[data-mark], [data-side]') &&
+            contains(data.region, project(e.clientX, e.clientY))
+          )
+            void output(false)
         }}
         onWheel={(e) => {
           if (data.region || !hover || drag || !meta) return
@@ -419,21 +503,43 @@ export function Editor({ id }: { id: number }) {
             viewBox={'0 0 ' + meta.width + ' ' + meta.height}
             preserveAspectRatio="none"
           >
-            {data.region && (
+            {selected && (
               <clipPath id="crop">
+                <rect x={selected.x} y={selected.y} width={selected.w} height={selected.h} />
+              </clipPath>
+            )}
+            <g clipPath="url(#crop)">
+              {data.region && !mode && (
                 <rect
+                  className="crop-hit"
                   x={data.region.x}
                   y={data.region.y}
                   width={data.region.w}
                   height={data.region.h}
                 />
-              </clipPath>
-            )}
-            <g clipPath="url(#crop)">
-              {data.marks.map((m, i) => (
-                <Shape mark={m} key={i} />
-              ))}
-              {drag?.mark && <Shape mark={drag.mark} />}
+              )}
+              {data.marks.map((m, i) => {
+                const value = drag?.editing?.index === i && drag.mark ? drag.mark : m
+                const visible = shape(value)
+                return (
+                  <g key={i} data-mark={i} className="object">
+                    {visible}
+                    {m.tool !== 'cover' &&
+                      cloneElement(visible, {
+                        className: 'hit-area',
+                        strokeWidth: value.weight + 8 * sx,
+                      })}
+                  </g>
+                )
+              })}
+              {drag?.mark && !drag.editing && shape(drag.mark)}
+              {current && focus !== undefined && (
+                <MarkControls
+                  mark={drag?.editing && drag.mark ? drag.mark : current}
+                  index={focus}
+                  scale={sx}
+                />
+              )}
             </g>
           </svg>
         )}
@@ -443,8 +549,7 @@ export function Editor({ id }: { id: number }) {
             className={
               'spot ' +
               (glow ? 'glow' : 'plain') +
-              (tool || (!data.region && !drag) ? ' quiet' : '') +
-              (data.region && !tool ? ' movable' : '')
+              (mode || (!data.region && !drag) ? ' quiet' : '')
             }
             style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
           >
@@ -456,6 +561,7 @@ export function Editor({ id }: { id: number }) {
               {selected.w} × {selected.h}　@{+sx.toFixed(2)}x
             </span>
             {!hideTools &&
+              !current &&
               ['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w'].map((side) => (
                 <i
                   key={side}
@@ -490,9 +596,10 @@ export function Editor({ id }: { id: number }) {
               data-tool={kind}
               title={title}
               aria-label={title}
-              aria-pressed={tool === kind}
+              aria-pressed={mode === kind}
               onClick={() => {
-                setTool(tool === kind ? undefined : kind)
+                setFocus(undefined)
+                setTool(!current && tool === kind ? undefined : kind)
                 if (kind === 'cover') setColor(palette[5])
               }}
             >
@@ -524,16 +631,16 @@ export function Editor({ id }: { id: number }) {
           >
             <Check />
           </button>
-          {tool && (
+          {mode && (
             <div className="properties" style={{ top: bar.panelTop }}>
-              {tool !== 'cover' && (
+              {mode !== 'cover' && (
                 <>
                   {[2, 3, 6].map((n) => (
                     <button
                       key={n}
                       title={n + ' px'}
-                      aria-pressed={weight === n}
-                      onClick={() => setWeight(n)}
+                      aria-pressed={current ? current.weight === Math.round(n * sx) : weight === n}
+                      onClick={() => changeStyle({ weight: n })}
                     >
                       <i style={{ width: n * 1.9, height: n * 1.9 }} />
                     </button>
@@ -545,12 +652,25 @@ export function Editor({ id }: { id: number }) {
                 <button
                   key={n}
                   title={hex(n)}
-                  aria-pressed={n === color}
-                  onClick={() => setColor(n)}
+                  aria-pressed={n === (current?.color ?? color)}
+                  onClick={() => changeStyle({ color: n })}
                 >
                   <i style={{ background: hex(n) }} />
                 </button>
               ))}
+              {focus !== undefined && (
+                <>
+                  <b />
+                  <button
+                    className="remove-mark"
+                    title={t('删除标注 · Delete', 'Delete annotation · Delete')}
+                    aria-label={t('删除标注', 'Delete annotation')}
+                    onClick={() => apply({ op: 'delete', value: focus })}
+                  >
+                    <Trash2 />
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
