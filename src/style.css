@@ -530,6 +530,7 @@ dialog .primary {
 }
 .toolbar,
 .properties {
+  max-width: calc(100vw - 8px);
   height: 40px;
   border-radius: 10px;
   display: flex;
@@ -544,6 +545,19 @@ dialog .primary {
   width: 32px;
   height: 32px;
   padding: 0;
+}
+.toolbar .tool-group {
+  position: relative;
+}
+.tool-group::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  border: 2px solid transparent;
+  border-bottom-color: currentColor;
+  border-right-color: currentColor;
+  opacity: 0.65;
 }
 .toolbar svg {
   width: 18px;

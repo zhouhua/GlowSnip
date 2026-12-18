@@ -1,3 +1,4 @@
+import { isStroke, isNumber, placeNumber } from './drawing'
 import { clamp, type Point, type Region } from './geometry'
 import type { Mark } from './native'
 
@@ -28,7 +29,8 @@ function intersection([x, y]: Point, [a, b]: Point, r: Region): Point {
 }
 
 export function extend(mark: Mark, r: Region, last: Point, p: Point): Mark {
-  if (mark.tool !== 'pen') {
+  if (isNumber(mark.tool)) return placeNumber(mark, p, r)
+  if (!isStroke(mark.tool)) {
     const end: Point = [clamp(p[0], r.x, r.x + r.w), clamp(p[1], r.y, r.y + r.h)]
     return { ...mark, points: [mark.points[0], end] }
   }

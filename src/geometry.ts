@@ -42,7 +42,7 @@ export function position(r: Region, w: number, h: number, panel: boolean) {
   const above = top + 40 > h && r.y >= 48
   const y = above ? r.y - 48 : top + 40 <= h ? top : h - 50
   return {
-    left: clamp(r.x + r.w - 376, 4, Math.max(4, w - 380)),
+    left: clamp(r.x + r.w - 440, 4, Math.max(4, w - 444)),
     top: y,
     panelTop: panel && (above || y + 92 > h) && y >= 50 ? -48 : 48,
   }

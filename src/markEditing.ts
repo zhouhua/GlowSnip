@@ -1,3 +1,4 @@
+import { isSegment, isNumber } from './drawing'
 import { clamp, resize, type Point, type Region } from './geometry'
 import type { Mark } from './native'
 
@@ -15,8 +16,8 @@ export function bounds({ points }: Mark): Region {
 }
 
 export function anchors(mark: Mark, box: Region): [string, Point][] {
-  if (mark.tool === 'text') return []
-  if (mark.tool === 'arrow')
+  if (mark.tool === 'text' || isNumber(mark.tool)) return []
+  if (isSegment(mark.tool))
     return [
       ['start', mark.points[0]],
       ['end', mark.points[1]],
@@ -55,7 +56,7 @@ export function transform(mark: Mark, crop: Region, anchor: string, dx: number, 
     const stepY = clamp(dy, top - box.y, bottom - box.y - box.h)
     return { ...mark, points: mark.points.map(([x, y]) => [x + stepX, y + stepY]) }
   }
-  if (mark.tool === 'arrow') {
+  if (isSegment(mark.tool)) {
     const index = anchor === 'start' ? 0 : 1
     const [x, y] = mark.points[index]
     const end: Point = [clamp(x + dx, left, right), clamp(y + dy, top, bottom)]

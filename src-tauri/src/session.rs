@@ -26,7 +26,13 @@ impl Region {
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
     Arrow,
+    Line,
     Pen,
+    Highlighter,
+    Highlight,
+    Number,
+    #[serde(rename = "squareNumber")]
+    SquareNumber,
     Box,
     Ellipse,
     Text,
@@ -50,16 +56,23 @@ pub struct Mark {
 impl Mark {
     fn valid(&self, width: u32, height: u32) -> bool {
         self.color <= 0xffffff
-            && (if self.tool == Tool::Text {
-                (6..=256).contains(&self.weight)
-            } else {
-                (1..=96).contains(&self.weight)
-            })
+            && match self.tool {
+                Tool::Text => (6..=256).contains(&self.weight),
+                Tool::Number | Tool::SquareNumber => (1..=256).contains(&self.weight),
+                Tool::Highlight => matches!(self.weight, 20 | 35 | 55),
+                Tool::Highlighter => (1..=128).contains(&self.weight),
+                _ => (1..=96).contains(&self.weight),
+            }
             && (2..=32768).contains(&self.points.len())
             && (!matches!(self.tool, Tool::Mosaic | Tool::Blur) || self.weight >= 2)
             && match (self.tool, self.points.as_slice()) {
-                (Tool::Pen, _) => true,
-                (Tool::Arrow, [a, b]) => self.breaks.is_empty() && a != b,
+                (Tool::Pen | Tool::Highlighter, _) => true,
+                (Tool::Number | Tool::SquareNumber, [[x, y], [a, b]]) => {
+                    self.breaks.is_empty()
+                        && a.checked_sub(*x) == Some(self.weight)
+                        && b.checked_sub(*y) == Some(self.weight)
+                }
+                (Tool::Arrow | Tool::Line, [a, b]) => self.breaks.is_empty() && a != b,
                 (_, [[x, y], [a, b]]) => self.breaks.is_empty() && x != a && y != b,
                 _ => false,
             }
@@ -167,7 +180,7 @@ impl Session {
                     }
                     Action::Replace { index, mark } if s.region.is_some() && mark.valid(w, h) => {
                         let old = s.marks.get(index).ok_or("invalid")?;
-                        if (old.tool != mark.tool && !(old.tool.is_mask() && mark.tool.is_mask()))
+                        if !old.tool.can_change_to(mark.tool)
                             || old.breaks != mark.breaks
                             || old.points.len() != mark.points.len()
                         {
@@ -214,6 +227,7 @@ impl Session {
                 surfaces::wrap_pixels(&info, out.as_mut(), None, None).ok_or("render")?;
             let canvas = surface.canvas();
             canvas.translate((-(r.x as f32), -(r.y as f32)));
+            let mut numbers = crate::annotation::Numbers::default();
             for m in &self.edit.marks {
                 let mut paint = Paint::default();
                 let color = m.color;
@@ -233,6 +247,26 @@ impl Session {
                 let (a, b) = xy(*m.points.last().ok_or("invalid")?);
                 let rect = Rect::new(x.min(a), y.min(b), x.max(a), y.max(b));
                 match m.tool {
+                    Tool::Number | Tool::SquareNumber => {
+                        // Skia can antialias rounded corners just outside the nominal
+                        // bounds. Keep badge pixels inside their editable rectangle.
+                        canvas.save();
+                        canvas.clip_rect(rect, None, false);
+                        numbers.draw(canvas, rect, m, &mut paint)?;
+                        canvas.restore();
+                    }
+                    Tool::Line => {
+                        canvas.draw_line((x, y), (a, b), &paint);
+                    }
+                    Tool::Highlight => {
+                        paint
+                            .set_style(PaintStyle::Fill)
+                            .set_alpha(((m.weight * 255 + 50) / 100) as u8);
+                        canvas.draw_rect(rect, &paint);
+                    }
+                    Tool::Highlighter => {
+                        crate::annotation::highlighter(canvas, m, &mut paint);
+                    }
                     Tool::Text => {
                         let layer = m.text.as_ref().ok_or("invalid")?.image(&m.points)?;
                         canvas.draw_image(&layer, (x, y), None);

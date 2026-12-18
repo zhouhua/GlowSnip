@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod annotation;
 mod platform;
 mod redaction;
 mod session;
@@ -290,7 +291,7 @@ async fn cancel(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Re
     #[cfg(feature = "smoke-test")]
     if cfg!(feature = "smoke-test") {
         finish(&window, id, &state, false)?;
-        let clean = id == 5
+        let clean = id == 6
             && smoke::DIALOG_DISMISSED.load(Ordering::SeqCst)
             && state.current.lock().map_err(|_| "session")?.is_none();
         println!("cancel released session {id}: {clean}");

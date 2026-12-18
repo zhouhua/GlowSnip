@@ -152,6 +152,47 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
+  if (location.search.endsWith('=5')) {
+    const choose = async (selector) => {
+      document.querySelector(selector).click()
+      await waitFor(() => document.querySelector(selector + '[aria-pressed=true]'))
+    }
+    const draw = async (kind, start, end = start) => {
+      pointer('pointerdown', start)
+      pointer('pointermove', end)
+      pointer('pointerup', end)
+      await waitFor(
+        () =>
+          document.querySelector('.toolbar') &&
+          document.querySelector('.object[data-kind=' + kind + ']'),
+      )
+    }
+    await choose('[data-tool=arrow]')
+    await choose('[data-variant=line]')
+    await draw('line', [220, 180], [370, 180])
+    await choose('[data-tool=highlight]')
+    await choose('[data-weight="20"]')
+    await draw('highlight', [383, 253], [218, 209])
+    await choose('[data-tool=pen]')
+    await choose('[data-variant=highlighter]')
+    await draw('highlighter', [230, 300], [355, 300])
+    await choose('[data-tool=number]')
+    await draw('number', [460, 207])
+    await choose('[data-variant=squareNumber]')
+    await draw('squareNumber', [540, 300])
+    const labels = () =>
+      Array.from(document.querySelectorAll('.object text'), (el) => el.textContent).join(',')
+    if (labels() !== '1,2') throw Error('Bad numbering')
+    pointer('pointerdown', [460, 207])
+    pointer('pointerup', [460, 207])
+    await waitFor(() => document.querySelector('.remove-mark'))
+    document.querySelector('.remove-mark').click()
+    await waitFor(() => labels() === '1' && !!document.querySelector('[data-kind=squareNumber]'))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true }))
+    await waitFor(() => labels() === '1,2')
+    document.querySelector('.complete').click()
+    return
+  }
   tool('box')
   await waitFor(() => document.querySelector('[data-tool=box][aria-pressed=true]'))
   pointer('pointerdown', [245, 195])

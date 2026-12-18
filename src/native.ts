@@ -12,7 +12,20 @@ export type Meta = {
   windows: Region[]
   source: Source
 }
-export type Tool = 'arrow' | 'box' | 'ellipse' | 'pen' | 'cover' | 'mosaic' | 'blur' | 'text'
+export type Tool =
+  | 'line'
+  | 'highlighter'
+  | 'highlight'
+  | 'number'
+  | 'squareNumber'
+  | 'arrow'
+  | 'box'
+  | 'ellipse'
+  | 'pen'
+  | 'cover'
+  | 'mosaic'
+  | 'blur'
+  | 'text'
 export type TextLayer = { value: string; bold: boolean; background: number | null; raster: string }
 export type Mark = {
   text?: TextLayer

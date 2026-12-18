@@ -1,5 +1,4 @@
 import {
-  cloneElement,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -8,12 +7,11 @@ import {
   type PointerEvent as ReactPointer,
 } from 'react'
 import {
-  ArrowUpRight,
+  Blend,
   Check,
   Circle,
   CornerDownLeft,
   Download,
-  Pencil,
   Redo2,
   RectangleHorizontal,
   Grid2X2,
@@ -42,99 +40,33 @@ import { clipped, isMask, previewMasks, type Mask } from './redaction'
 import { TextInput, TextTools } from './TextTools'
 import { fromMark, hex, textMark, type TextDraft, type TextStyle } from './text'
 import { MaskTools, strength } from './MaskTools'
-import { anchors, bounds, transform } from './markEditing'
+import { transform } from './markEditing'
+import { MarkControls, MarkPreview } from './MarkPreview'
+import { DrawingTools, GroupIcon } from './DrawingTools'
+import {
+  defaultStyle,
+  group,
+  isNumber,
+  isSegment,
+  isStroke,
+  numberedLayers,
+  physical,
+  placeNumber,
+  resizeNumber,
+  type DrawingStyle,
+} from './drawing'
 import { extend, movement, type Gesture } from './gesture'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
   ['ellipse', Circle, t('椭圆', 'Ellipse')],
-  ['arrow', ArrowUpRight, t('箭头', 'Arrow')],
-  ['pen', Pencil, t('画笔', 'Pen')],
+  ['arrow', null, t('箭头、直线', 'Arrow and line')],
+  ['pen', null, t('画笔、荧光笔', 'Pen and highlighter')],
   ['text', Type, t('文字', 'Text')],
+  ['number', null, t('序号', 'Number')],
+  ['highlight', Blend, t('区域高亮', 'Area highlight')],
   ['mosaic', Grid2X2, t('马赛克、模糊和实色遮挡', 'Mosaic, blur and solid cover')],
 ] as const
-function shape(m: Mark) {
-  const [x, y] = m.points[0],
-    [a, b] = m.points[m.points.length - 1]
-  const r = region([x, y], [a, b]),
-    color = hex(m.color)
-  const style = {
-    fill: 'none',
-    stroke: color,
-    strokeWidth: m.weight,
-    strokeLinecap: 'round' as const,
-  }
-  const dim = { x: r.x, y: r.y, width: r.w, height: r.h }
-  switch (m.tool) {
-    case 'text':
-      return (
-        <image
-          {...dim}
-          href={'data:image/png;base64,' + m.text!.raster}
-          preserveAspectRatio="none"
-        />
-      )
-    case 'box':
-      return <rect {...style} {...dim} />
-    case 'cover':
-    case 'mosaic':
-    case 'blur':
-      return <rect fill="transparent" {...dim} />
-    case 'ellipse':
-      return <ellipse {...style} cx={r.x + r.w / 2} cy={r.y + r.h / 2} rx={r.w / 2} ry={r.h / 2} />
-    case 'pen': {
-      const gaps = new Set(m.breaks)
-      const d = m.points.map(([x, y], i) => (!i || gaps.has(i) ? 'M' : 'L') + x + ' ' + y).join(' ')
-      return <path {...style} strokeLinejoin="round" d={d} />
-    }
-    case 'arrow': {
-      const theta = Math.atan2(b - y, a - x),
-        length = Math.min(m.weight * 4.5, Math.hypot(b - y, a - x) * 0.65)
-      const tip = (d: number) =>
-        'M' +
-        a +
-        ' ' +
-        b +
-        'L' +
-        (a - length * Math.cos(theta + d)) +
-        ' ' +
-        (b - length * Math.sin(theta + d))
-      return <path {...style} d={'M' + x + ' ' + y + 'L' + a + ' ' + b + tip(-0.48) + tip(0.48)} />
-    }
-  }
-}
-
-function MarkControls({ mark, scale, index }: { mark: Mark; scale: number; index: number }) {
-  const box = bounds(mark)
-  return (
-    <g className="object-controls" data-mark={index}>
-      {mark.tool !== 'arrow' && (
-        <rect
-          x={box.x}
-          y={box.y}
-          width={box.w}
-          height={box.h}
-          fill="none"
-          stroke="white"
-          strokeWidth={scale}
-          strokeDasharray={4 * scale + ' ' + 3 * scale}
-        />
-      )}
-      {anchors(mark, box).map(([key, [x, y]]) => (
-        <circle
-          key={key}
-          data-anchor={key}
-          cx={x}
-          cy={y}
-          r={4 * scale}
-          strokeWidth={1.5 * scale}
-          style={{ cursor: mark.tool === 'arrow' ? 'crosshair' : key + '-resize' }}
-        />
-      ))}
-    </g>
-  )
-}
-
 function Magnifier({
   cursor,
   point,
@@ -203,8 +135,10 @@ export function Editor({ id }: { id: number }) {
   const input = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
   const mode = writing ? 'text' : (current?.tool ?? tool)
-  const [weight, setWeight] = useState(3)
-  const [color, setColor] = useState(palette[0])
+  const [styles, setStyles] = useState<Partial<Record<Tool, DrawingStyle>>>({})
+  const [variants, setVariants] = useState<Partial<Record<Tool, Tool>>>({})
+  const styleFor = (kind: Tool) => styles[kind] ?? defaultStyle(kind)
+  const activeStyle = mode ? styleFor(mode) : undefined
   const [glow, setGlow] = useState(true)
   const [error, setError] = useState('')
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -274,11 +208,11 @@ export function Editor({ id }: { id: number }) {
   }, [masks, selected, draggingMasks])
 
   // The hit order matches the exported image: filters, solid covers, then annotations.
-  const layers = useMemo(() => {
+  const { layers, next: nextNumber } = useMemo(() => {
     const rank = (m: Mark) => (m.tool === 'cover' ? 1 : isMask(m.tool) ? 0 : 2)
-    return data.marks
-      .map((mark, index) => ({ mark, index }))
-      .sort((a, b) => rank(a.mark) - rank(b.mark))
+    const numbered = numberedLayers(data.marks)
+    numbered.layers.sort((a, b) => rank(a.mark) - rank(b.mark))
+    return numbered
   }, [data.marks])
   function maskWeight(kind: Mask) {
     return kind === 'cover' ? 2 : strength(kind, levels[kind], sx)
@@ -379,14 +313,31 @@ export function Editor({ id }: { id: number }) {
       void saveText({ ...selectedText, ...patch })
     } else setTextStyle({ ...textStyle, ...patch })
   }
-  function changeStyle(style: { color: number } | { weight: number }) {
+  function chooseVariant(kind: Tool) {
     if (current && focus !== undefined) {
-      const patch =
-        'weight' in style ? { weight: Math.max(1, Math.round(style.weight * sx)) } : style
-      void apply({ op: 'replace', value: { index: focus, mark: { ...current, ...patch } } })
-    } else if ('weight' in style) setWeight(style.weight)
-    else if (tool === 'cover') setCoverColor(style.color)
-    else setColor(style.color)
+      if (current.tool === kind) return
+      const weight = isStroke(kind) ? physical(kind, styleFor(kind).weight, sx) : current.weight
+      void apply({
+        op: 'replace',
+        value: { index: focus, mark: { ...current, tool: kind, weight } },
+      })
+    } else {
+      setVariants({ ...variants, [group(kind)]: kind })
+      setTool(kind)
+    }
+  }
+  function changeStyle(style: { color: number } | { weight: number }) {
+    if (current && focus !== undefined && data.region) {
+      let mark = current
+      if ('weight' in style) {
+        const weight = physical(current.tool, style.weight, sx)
+        mark = isNumber(current.tool)
+          ? resizeNumber(current, weight, data.region)
+          : { ...current, weight }
+      } else mark = { ...current, ...style }
+      void apply({ op: 'replace', value: { index: focus, mark } })
+    } else if (tool === 'cover' && 'color' in style) setCoverColor(style.color)
+    else if (tool) setStyles({ ...styles, [tool]: { ...styleFor(tool), ...style } })
   }
   async function output(save: boolean) {
     if (!data.region || active.current || locked.current) return
@@ -430,15 +381,17 @@ export function Editor({ id }: { id: number }) {
       setWriting({ ...textStyle, at: p, value: '' })
       return
     }
-    const mark =
-      tool && origin && !side && !editing
-        ? {
-            tool,
-            color: isMask(tool) ? coverColor : color,
-            weight: isMask(tool) ? maskWeight(tool) : Math.max(1, Math.round(weight * sx)),
-            points: [p, p],
-          }
-        : undefined
+    let mark: Mark | undefined
+    if (tool && origin && !side && !editing) {
+      const defaults = styleFor(tool)
+      mark = {
+        tool,
+        color: isMask(tool) ? coverColor : defaults.color,
+        weight: isMask(tool) ? maskWeight(tool) : physical(tool, defaults.weight, sx),
+        points: [p, p],
+      }
+      if (isNumber(tool)) mark = placeNumber(mark, p, origin)
+    }
     e.preventDefault()
     try {
       e.currentTarget.setPointerCapture(e.pointerId)
@@ -500,8 +453,9 @@ export function Editor({ id }: { id: number }) {
       if (done) {
         const [a, b] = m.points[m.points.length - 1]
         if (
-          (x === a && y === b && m.tool !== 'pen') ||
-          (!['pen', 'arrow'].includes(m.tool) && (x === a || y === b))
+          !isStroke(m.tool) &&
+          !isNumber(m.tool) &&
+          (isSegment(m.tool) ? x === a && y === b : x === a || y === b)
         )
           abortDrag()
         else void apply({ op: 'draw', value: m })
@@ -708,23 +662,20 @@ export function Editor({ id }: { id: number }) {
                   height={data.region.h}
                 />
               )}
-              {layers.map(({ mark: m, index: i }) => {
-                if (writing?.index === i) return null
-                const value = drag?.editing?.index === i && drag.mark ? drag.mark : m
-                const visible = shape(value)
-                return (
-                  <g key={i} data-mark={i} className="object" data-kind={m.tool}>
-                    {visible}
-                    {m.tool !== 'text' &&
-                      !isMask(m.tool) &&
-                      cloneElement(visible, {
-                        className: 'hit-area',
-                        strokeWidth: value.weight + 8 * sx,
-                      })}
-                  </g>
-                )
-              })}
-              {drag?.mark && !drag.editing && shape(drag.mark)}
+              {layers.map(({ mark, index, number }) =>
+                writing?.index === index ? null : (
+                  <MarkPreview
+                    key={index}
+                    index={index}
+                    number={number}
+                    scale={sx}
+                    mark={drag?.editing?.index === index && drag.mark ? drag.mark : mark}
+                  />
+                ),
+              )}
+              {drag?.mark && !drag.editing && (
+                <MarkPreview mark={drag.mark} number={nextNumber} scale={sx} />
+              )}
               {!writing && current && focus !== undefined && (
                 <MarkControls
                   mark={drag?.editing && drag.mark ? drag.mark : current}
@@ -815,17 +766,22 @@ export function Editor({ id }: { id: number }) {
             <button
               key={kind}
               data-tool={kind}
+              className={!Icon || kind === 'mosaic' ? 'tool-group' : undefined}
               title={title}
               aria-label={title}
-              aria-pressed={kind === 'mosaic' ? isMask(mode) : mode === kind}
+              aria-pressed={kind === 'mosaic' ? isMask(mode) : !!mode && group(mode) === kind}
               onClick={async () => {
                 if (writing && !(await finishText())) return
                 setFocus(undefined)
-                const next = kind === 'mosaic' ? maskKind : kind
+                const next = kind === 'mosaic' ? maskKind : (variants[kind] ?? kind)
                 setTool(!current && tool === next ? undefined : next)
               }}
             >
-              <Icon />
+              {Icon ? (
+                <Icon />
+              ) : (
+                <GroupIcon kind={mode && group(mode) === kind ? mode : (variants[kind] ?? kind)} />
+              )}
             </button>
           ))}
           <b />
@@ -880,19 +836,13 @@ export function Editor({ id }: { id: number }) {
                   adjust={(level) => chooseMask(mode, level)}
                 />
               ) : (
-                <>
-                  {[2, 3, 6].map((n) => (
-                    <button
-                      key={n}
-                      title={n + ' px'}
-                      aria-pressed={current ? current.weight === Math.round(n * sx) : weight === n}
-                      onClick={() => changeStyle({ weight: n })}
-                    >
-                      <i style={{ width: n * 1.9, height: n * 1.9 }} />
-                    </button>
-                  ))}
-                  <b />
-                </>
+                <DrawingTools
+                  mode={mode}
+                  scale={sx}
+                  weight={current?.weight ?? physical(mode, styleFor(mode).weight, sx)}
+                  choose={chooseVariant}
+                  change={(weight) => changeStyle({ weight })}
+                />
               )}
               {mode !== 'text' &&
                 mode !== 'mosaic' &&
@@ -901,7 +851,9 @@ export function Editor({ id }: { id: number }) {
                   <button
                     key={n}
                     title={hex(n)}
-                    aria-pressed={n === (current?.color ?? (mode === 'cover' ? coverColor : color))}
+                    aria-pressed={
+                      n === (current?.color ?? (mode === 'cover' ? coverColor : activeStyle?.color))
+                    }
                     onClick={() => changeStyle({ color: n })}
                   >
                     <i style={{ background: hex(n) }} />

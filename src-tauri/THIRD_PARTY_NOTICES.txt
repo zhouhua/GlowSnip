@@ -1,4 +1,4 @@
-GlowSnip 0.1.5 — Direct dependency notices
+GlowSnip 0.1.6 — Direct dependency notices
 
 ============================================================
 arboard-3.7.0

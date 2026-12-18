@@ -68,14 +68,21 @@ pub fn verify(
             reference_text(&mut expected, &a.data.edit)
         })?;
     }
-    let ok = decoded.dimensions() == (400, 200)
-        && decoded
-            .enumerate_pixels()
-            .all(|(x, y, p)| *p == *expected.get_pixel(x + 200, y + 160));
-    println!(
-        "WebView → Rust → PNG, session {id}: {:?}, exact match: {ok}",
-        decoded.dimensions()
-    );
+    let ok = if id == 5 {
+        let ok = check_annotations(&decoded, &expected);
+        println!("WebView → Rust → PNG, annotation pixels: {ok}");
+        ok
+    } else {
+        let ok = decoded.dimensions() == (400, 200)
+            && decoded
+                .enumerate_pixels()
+                .all(|(x, y, p)| *p == *expected.get_pixel(x + 200, y + 160));
+        println!(
+            "WebView → Rust → PNG, session {id}: {:?}, exact match: {ok}",
+            decoded.dimensions()
+        );
+        ok
+    };
     let app = window.app_handle().clone();
     // Window destruction is asynchronous. Do not create the next WebView while
     // the previous one is still committing its final layers.
@@ -86,7 +93,7 @@ pub fn verify(
         }
     });
     finish(window, id, state, false)?;
-    if !ok || id > 4 {
+    if !ok || id > 5 {
         app.exit(1)
     } else {
         std::thread::spawn(move || {
@@ -185,4 +192,52 @@ fn reference_text(expected: &mut image::RgbaImage, edit: &Edit) -> Result<()> {
         return Err("text pixels");
     }
     Ok(())
+}
+
+// Actual badge outlines and glyph metrics depend on the platform. Probe each
+// interior and verify that everything outside the five footprints is untouched.
+fn check_annotations(out: &image::RgbaImage, source: &image::RgbaImage) -> bool {
+    if out.dimensions() != (400, 200) {
+        return false;
+    }
+    let mut digits = [0, 0];
+    for (x, y, p) in out.enumerate_pixels() {
+        let old = source.get_pixel(x + 200, y + 160);
+        let red = [255, 81, 71, 255];
+        match (x, y) {
+            (20..=169, 17..=22) => {
+                if p.0 != red {
+                    return false;
+                }
+            }
+            (16..=173, 16..=23) => (),
+            (18..=182, 49..=92) | (30..=154, 124..=155) => {
+                // Red=74 also occurs outside grid lines. Check each input channel
+                // independently against yellow (255,211,67) at 20% or 40%.
+                let percent = if y < 100 { 20 } else { 40 };
+                let blend = |source: u32, overlay: u32| {
+                    ((source * (100 - percent) + overlay * percent + 50) / 100) as u8
+                };
+                if (old[0] == 74 && p[0] != blend(74, 255))
+                    || (old[2] == 130 && p[2] != blend(130, 67))
+                {
+                    return false;
+                }
+            }
+            (13..=171, 123..=156) => (),
+            (232..=287, 19..=74) | (312..=367, 112..=167) => {
+                if p.0 == [255; 4] {
+                    digits[usize::from(x >= 312)] += 1;
+                }
+            }
+            _ => {
+                if p != old {
+                    return false;
+                }
+            }
+        }
+    }
+    digits.iter().all(|&n| n > 30)
+        && out.get_pixel(240, 47).0 == [255, 81, 71, 255]
+        && out.get_pixel(320, 140).0 == [255, 81, 71, 255]
 }

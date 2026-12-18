@@ -15,7 +15,7 @@ describe('pointer ownership', () => {
     expect(movement(gesture, 8, 2, false)).toBe('finishLast')
     expect(movement(gesture, 8, 0, true)).toBe('commit')
   })
-  it.each(['box', 'arrow', 'ellipse', 'cover'] as const)(
+  it.each(['box', 'arrow', 'line', 'highlight', 'ellipse', 'cover'] as const)(
     'keeps the anchor across a boundary for %s',
     (tool) => {
       const outside = extend({ ...mark, tool }, box, from, [175, 50])
