@@ -35,6 +35,11 @@ describe('physical pixel boundaries', () => {
   })
   it('flips controls at the bottom, reserving room for properties', () => {
     const p = position({ x: 40, y: 700, w: 300, h: 100 }, 1200, 800, true)
-    expect(p).toEqual({ top: 652, left: 4, panelTop: -48 })
+    expect(p).toEqual({ top: 648, left: 4, panelTop: -52 })
   })
+})
+
+it('keeps the expanded toolbar and both rows visible near the lower right corner', () => {
+  const p = position({ x: 660, y: 520, w: 138, h: 55 }, 800, 600, true)
+  expect(p).toEqual({ left: 228, top: 468, panelTop: -52 })
 })

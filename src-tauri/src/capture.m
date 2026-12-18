@@ -110,3 +110,8 @@ bool gs_position(void *handle, uint32_t display) {
 }
 
 bool gs_chinese(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"]; }
+
+void gs_pin_alpha(void *handle, double alpha) {
+    NSWindow *window = (__bridge NSWindow *)handle;
+    window.alphaValue = alpha;
+}

@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { Region, Point } from './geometry'
 import type { PermissionAdapter, PermissionStatus } from '../packages/permission-guide/react'
 
-export type Source = 'screen' | 'grid'
+export type Source = 'screen' | 'grid' | 'pin'
 export type Meta = {
   id: number
   width: number
@@ -43,7 +43,24 @@ export type Action =
   | { op: 'delete'; value: number }
   | { op: 'undo' | 'redo' }
 
+export type PinInfo = {
+  width: number
+  height: number
+  edit: Edit | null
+  zoom: number
+  alpha: number
+  top: boolean
+}
+export type PinCommand =
+  | { op: 'info' | 'ready' | 'drag' | 'close' | 'top' | 'edit' | 'discard' | 'copy' | 'save' }
+  | { op: 'alpha'; value: number }
+  | { op: 'zoom'; value: number; x: number; y: number }
+  | { op: 'commit'; revision: number }
+
 export const native = {
+  pin: (id: number, revision: number) => invoke<void>('pin_capture', { id, revision }),
+  pinAction: (id: number, command: PinCommand) => invoke<PinInfo>('pin_action', { id, command }),
+  pinPixels: (id: number) => invoke<ArrayBuffer>('pin_pixels', { id }),
   available: isTauri(),
   start: (glow: boolean) => invoke<void>('begin', { glow }),
   screenRecording: {

@@ -43,12 +43,25 @@ export function MaskTools({ kind, scale, weight, select, adjust }: Props) {
         levels.map((label, i) => (
           <button
             key={i}
-            className="strength"
+            title={label}
+            aria-label={label}
             data-level={i}
             aria-pressed={weight === strength(kind, i, scale)}
             onClick={() => adjust(i)}
           >
-            {label}
+            <svg viewBox="0 0 20 20" stroke="none" fill="currentColor" aria-hidden="true">
+              {[0, 1, 2].map((n) => (
+                <rect
+                  key={n}
+                  x={2 + n * 6}
+                  y={12 - n * 4}
+                  width="4"
+                  height={5 + n * 4}
+                  rx="1"
+                  opacity={i >= n ? 1 : 0.2}
+                />
+              ))}
+            </svg>
           </button>
         ))}
     </>

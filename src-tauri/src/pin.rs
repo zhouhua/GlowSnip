@@ -1,0 +1,544 @@
+use super::*;
+use std::collections::HashMap;
+use std::sync::mpsc;
+use tauri::{PhysicalPosition as Pos, PhysicalSize as Size};
+
+// A pin owns the crop, never the original desktop or the capture's undo stacks.
+fn snapshot(source: &Session, revision: u64) -> Result<Session> {
+    if revision != source.edit.revision {
+        return Err("stale");
+    }
+    let r = source.edit.region.ok_or("empty")?;
+    let mut marks = Vec::new();
+    let mut clipped = false;
+    for m in source.edit.marks.iter().filter(|m| !m.tool.is_mask()) {
+        if m.points
+            .iter()
+            .any(|&[x, y]| x < r.x || y < r.y || x > r.x + r.w || y > r.y + r.h)
+        {
+            clipped = true;
+            break;
+        }
+        let mut local = m.clone();
+        for [x, y] in &mut local.points {
+            *x -= r.x;
+            *y -= r.y;
+        }
+        marks.push(local);
+    }
+    let image = if clipped {
+        // Keep visible fragments and numbering without taking off-crop content along.
+        marks.clear();
+        source.render(revision)?
+    } else {
+        let mut image = image::imageops::crop_imm(&source.image, r.x, r.y, r.w, r.h).to_image();
+        crate::redaction::flatten(&mut image, r, &source.edit.marks);
+        image
+    };
+    let mut doc = Session::new(source.id, image);
+    doc.edit.region = Some(Region {
+        x: 0,
+        y: 0,
+        w: r.w,
+        h: r.h,
+    });
+    doc.edit.marks = marks;
+    doc.edit.revision = revision;
+    Ok(doc)
+}
+
+struct Pin {
+    doc: Session,
+    draft: Option<Session>,
+    ready: Option<mpsc::Sender<()>>,
+    original: Size<u32>,
+    restore: Option<(Pos<i32>, Size<u32>)>,
+    alpha: f64,
+    zoom: f64,
+    top: bool,
+}
+#[derive(Default)]
+pub struct Pins(Mutex<HashMap<u64, Pin>>);
+impl Pins {
+    fn access<T>(&self, label: &str, id: u64, f: impl FnOnce(&mut Pin) -> Result<T>) -> Result<T> {
+        if label != format!("pin-{id}") {
+            return Err("denied");
+        }
+        let mut pins = self.0.lock().map_err(|_| "session")?;
+        f(pins.get_mut(&id).ok_or("stale")?)
+    }
+    fn remove(&self, id: u64) {
+        if let Ok(mut pins) = self.0.lock() {
+            pins.remove(&id);
+        }
+    }
+    pub fn edit(&self, label: &str, id: u64, revision: u64, action: Action) -> Result<Edit> {
+        self.access(label, id, |pin| {
+            if matches!(action, Action::Select(_)) {
+                return Err("invalid");
+            }
+            pin.draft.as_mut().ok_or("stale")?.apply(revision, action)
+        })
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct Info {
+    width: u32,
+    height: u32,
+    zoom: f64,
+    alpha: f64,
+    top: bool,
+    edit: Option<Edit>,
+}
+impl Pin {
+    fn info(&self) -> Info {
+        Info {
+            width: self.doc.image.width(),
+            height: self.doc.image.height(),
+            zoom: self.zoom,
+            alpha: self.alpha,
+            top: self.top,
+            edit: self.draft.as_ref().map(|d| d.edit.clone()),
+        }
+    }
+}
+fn frame(w: &WebviewWindow) -> Result<(Pos<i32>, Size<u32>)> {
+    Ok((
+        w.inner_position().map_err(|_| "window")?,
+        w.inner_size().map_err(|_| "window")?,
+    ))
+}
+fn place(w: &WebviewWindow, pos: Pos<i32>, size: Size<u32>) -> Result<()> {
+    w.set_size(size).map_err(|_| "window")?;
+    w.set_position(pos).map_err(|_| "window")
+}
+fn resize_around(pos: Pos<i32>, old: Size<u32>, new: Size<u32>, x: f64, y: f64) -> Pos<i32> {
+    Pos::new(
+        (pos.x as f64 + (old.width as f64 - new.width as f64) * x).round() as i32,
+        (pos.y as f64 + (old.height as f64 - new.height as f64) * y).round() as i32,
+    )
+}
+fn screen_size(w: &WebviewWindow) -> Result<Size<u32>> {
+    Ok(w.current_monitor()
+        .map_err(|_| "window")?
+        .ok_or("window")?
+        .work_area()
+        .size)
+}
+fn min_size(w: &WebviewWindow) -> Result<Size<u32>> {
+    let scale = w.scale_factor().map_err(|_| "window")?;
+    Ok(Size::new(
+        (scale * 112.).round() as u32,
+        (scale * 80.).round() as u32,
+    ))
+}
+fn zoom_size(base: Size<u32>, min: Size<u32>, zoom: f64) -> Size<u32> {
+    Size::new(
+        ((base.width as f64 * zoom).round() as u32).max(min.width),
+        ((base.height as f64 * zoom).round() as u32).max(min.height),
+    )
+}
+
+#[tauri::command]
+pub async fn pin_capture(
+    window: WebviewWindow,
+    id: u64,
+    revision: u64,
+    state: State<'_, Desktop>,
+    pins: State<'_, Pins>,
+) -> Result<()> {
+    let (doc, r, width, height) = state.access(window.label(), id, |a| {
+        Ok((
+            snapshot(&a.data, revision)?,
+            a.data.edit.region.ok_or("empty")?,
+            a.meta.width,
+            a.meta.height,
+        ))
+    })?;
+    let (pos, screen) = frame(&window)?;
+    let px = |x: u32| (x as f64 * screen.width as f64 / width as f64).round() as u32;
+    let py = |y: u32| (y as f64 * screen.height as f64 / height as f64).round() as u32;
+    let original = Size::new(px(r.w).max(1), py(r.h).max(1));
+    let size = zoom_size(original, min_size(&window)?, 1.);
+    let origin = Pos::new(
+        pos.x + px(r.x).min(screen.width.saturating_sub(size.width)) as i32,
+        pos.y + py(r.y).min(screen.height.saturating_sub(size.height)) as i32,
+    );
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut storage = pins.0.lock().map_err(|_| "session")?;
+        if storage.contains_key(&id) {
+            return Err("busy");
+        }
+        storage.insert(
+            id,
+            Pin {
+                doc,
+                draft: None,
+                ready: Some(tx),
+                original,
+                restore: None,
+                alpha: 1.,
+                zoom: 1.,
+                top: true,
+            },
+        );
+    }
+    let app = window.app_handle().clone();
+    let builder = WebviewWindowBuilder::new(
+        &app,
+        format!("pin-{id}"),
+        WebviewUrl::App(format!("index.html?pin={id}").into()),
+    )
+    .title("GlowSnip")
+    .visible(false)
+    .focused(false)
+    .decorations(false)
+    .shadow(true)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .disable_drag_drop_handler();
+    #[cfg(feature = "smoke-test")]
+    let builder = builder.on_document_title_changed(|window, title| {
+        if let Some(n) = title.strip_prefix("pin-failed-") {
+            eprintln!("Pin failed check {}", n.parse::<u32>().unwrap_or_default());
+            window.app_handle().exit(1);
+        }
+    });
+    #[cfg(all(feature = "smoke-test", target_os = "macos"))]
+    let builder =
+        builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    let open = builder.build();
+    let Ok(child) = open else {
+        pins.remove(id);
+        return Err("window");
+    };
+    let handle = app.clone();
+    child.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            handle.state::<Pins>().remove(id)
+        }
+    });
+    let start = async {
+        place(&child, origin, size)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+        })
+        .await
+        .map_err(|_| "window")?
+        .map_err(|_| "window")?;
+        state.access(window.label(), id, |a| {
+            if a.data.edit.revision == revision {
+                Ok(())
+            } else {
+                Err("stale")
+            }
+        })?;
+        if !cfg!(feature = "smoke-test") {
+            child.show().map_err(|_| "window")?;
+        }
+        finish(&window, id, &state, false)?;
+        #[cfg(feature = "smoke-test")]
+        child
+            .eval(include_str!("pin_smoke.js"))
+            .map_err(|_| "window")?;
+        Ok(())
+    }
+    .await;
+    if start.is_err() {
+        pins.remove(id);
+        let _ = child.destroy();
+    }
+    start
+}
+
+#[tauri::command]
+pub async fn pin_pixels(window: WebviewWindow, id: u64, pins: State<'_, Pins>) -> Result<Response> {
+    pins.access(window.label(), id, |p| {
+        let bytes = match &p.draft {
+            Some(d) => d.image.as_raw().clone(),
+            None => p.doc.render(p.doc.edit.revision)?.into_raw(),
+        };
+        Ok(Response::new(bytes))
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum Command {
+    Info,
+    Ready,
+    Drag,
+    Close,
+    Top,
+    Copy,
+    Save,
+    Edit,
+    Discard,
+    Commit { revision: u64 },
+    Zoom { value: f64, x: f64, y: f64 },
+    Alpha { value: f64 },
+}
+#[tauri::command]
+pub async fn pin_action(
+    window: WebviewWindow,
+    id: u64,
+    command: Command,
+    pins: State<'_, Pins>,
+) -> Result<Info> {
+    use Command::*;
+    let access = |f: &mut dyn FnMut(&mut Pin) -> Result<()>| {
+        pins.access(window.label(), id, |p| {
+            f(p)?;
+            Ok(p.info())
+        })
+    };
+    let info = access(&mut |_| Ok(()))?;
+    if matches!(command, Info) {
+        return Ok(info);
+    }
+    if matches!(command, Ready) {
+        return access(&mut |p| p.ready.take().ok_or("stale")?.send(()).map_err(|_| "stale"));
+    }
+    if matches!(command, Close) {
+        #[cfg(feature = "smoke-test")]
+        {
+            let app = window.app_handle().clone();
+            let verified = pins.access(window.label(), id, |p| {
+                Ok(p.draft.is_none()
+                    && p.doc.edit.marks.is_empty()
+                    && p.doc.image.dimensions() == (400, 200)
+                    && p.doc.image.get_pixel(40, 40).0 == [26, 29, 44, 255])
+            })?;
+            if !verified || window.is_visible().unwrap_or(true) {
+                app.exit(1);
+                return Err("invalid");
+            }
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        println!("Pin mask, edit, discard and close: true");
+                        if open_session(&handle, Source::Grid, true).is_err() {
+                            handle.exit(1)
+                        }
+                    });
+                }
+            });
+        }
+        window.destroy().map_err(|_| "window")?;
+        pins.remove(id);
+        return Ok(info);
+    }
+    if info.edit.is_some() != matches!(command, Commit { .. } | Discard) {
+        return Err("busy");
+    }
+    match command {
+        Drag => {
+            if !cfg!(feature = "smoke-test") {
+                window.start_dragging().map_err(|_| "window")?;
+            }
+        }
+        Top => {
+            window.set_always_on_top(!info.top).map_err(|_| "window")?;
+            return access(&mut |p| {
+                p.top = !info.top;
+                Ok(())
+            });
+        }
+        Alpha { value } if (0.2..=1.).contains(&value) => {
+            platform::pin_alpha(&window, value)?;
+            return access(&mut |p| {
+                p.alpha = value;
+                Ok(())
+            });
+        }
+        Zoom { value, x, y }
+            if (0.1..=5.).contains(&value)
+                && (0.0..=1.).contains(&x)
+                && (0.0..=1.).contains(&y) =>
+        {
+            let base = pins.access(window.label(), id, |p| Ok(p.original))?;
+            let (pos, old) = frame(&window)?;
+            let size = zoom_size(base, min_size(&window)?, value);
+            let new_pos = resize_around(pos, old, size, x, y);
+            place(&window, new_pos, size)?;
+            return access(&mut |p| {
+                p.zoom = value;
+                Ok(())
+            });
+        }
+        Edit => {
+            let (pos, old) = frame(&window)?;
+            let limit = screen_size(&window)?;
+            let scale = window.scale_factor().map_err(|_| "window")?;
+            let size = Size::new(
+                old.width.max((760. * scale) as u32).min(limit.width),
+                old.height.max((520. * scale) as u32).min(limit.height),
+            );
+            let mut target = resize_around(pos, old, size, 0.5, 0.5);
+            if let Ok(Some(m)) = window.current_monitor() {
+                let area = m.work_area();
+                target.x = target.x.clamp(
+                    area.position.x,
+                    area.position.x + (area.size.width.saturating_sub(size.width)) as i32,
+                );
+                target.y = target.y.clamp(
+                    area.position.y,
+                    area.position.y + (area.size.height.saturating_sub(size.height)) as i32,
+                );
+            }
+            platform::pin_alpha(&window, 1.)?;
+            place(&window, target, size)?;
+            return access(&mut |p| {
+                p.draft = Some(snapshot(&p.doc, p.doc.edit.revision)?);
+                p.restore = Some((pos, old));
+                Ok(())
+            });
+        }
+        Commit { .. } | Discard => {
+            let (pos, size) = pins.access(window.label(), id, |p| p.restore.ok_or("stale"))?;
+            let next = pins.access(window.label(), id, |p| match command {
+                Commit { revision } => {
+                    snapshot(p.draft.as_ref().ok_or("stale")?, revision).map(Some)
+                }
+                _ => Ok(None),
+            })?;
+            place(&window, pos, size)?;
+            platform::pin_alpha(&window, info.alpha)?;
+            return pins.access(window.label(), id, |p| {
+                if let Some(doc) = next {
+                    if p.draft.as_ref().map(|d| d.edit.revision) != Some(doc.edit.revision) {
+                        return Err("stale");
+                    }
+                    p.doc = doc;
+                }
+                p.draft = None;
+                p.restore = None;
+                Ok(p.info())
+            });
+        }
+        Copy | Save => {
+            if cfg!(feature = "smoke-test") {
+                return Err("denied");
+            }
+            let (revision, image) = pins.access(window.label(), id, |p| {
+                Ok((p.doc.edit.revision, p.doc.render(p.doc.edit.revision)?))
+            })?;
+            if matches!(command, Save) {
+                let dest = rfd::AsyncFileDialog::new()
+                    .set_parent(&window)
+                    .set_file_name("GlowSnip.png")
+                    .add_filter("PNG", &["png"])
+                    .save_file()
+                    .await
+                    .ok_or("dismissed")?;
+                let bytes = session::png(&image)?;
+                pins.access(window.label(), id, |p| {
+                    if p.doc.edit.revision != revision || p.draft.is_some() {
+                        return Err("stale");
+                    }
+                    std::fs::write(dest.path(), bytes).map_err(|_| "save")
+                })?;
+            } else {
+                pins.access(window.label(), id, |p| {
+                    if p.doc.edit.revision != revision || p.draft.is_some() {
+                        return Err("stale");
+                    }
+                    copy_image(&image)
+                })?;
+            }
+        }
+        _ => return Err("invalid"),
+    }
+    Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Mark, Tool};
+    use image::{Rgba, RgbaImage};
+
+    fn crop() -> Session {
+        let mut s = Session::new(
+            3,
+            RgbaImage::from_fn(60, 40, |x, y| Rgba([x as u8, y as u8, 80, 255])),
+        );
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 10,
+                y: 6,
+                w: 40,
+                h: 30,
+            }),
+        )
+        .unwrap();
+        s
+    }
+    fn mark(tool: Tool, points: [[u32; 2]; 2]) -> Action {
+        Action::Draw(Mark {
+            tool,
+            points: points.to_vec(),
+            weight: 4,
+            color: 0xa02040,
+            breaks: vec![],
+            text: None,
+        })
+    }
+
+    #[test]
+    fn crop_rebases_marks_burns_in_masks_and_starts_with_no_undo_history() {
+        for tool in [Tool::Cover, Tool::Mosaic, Tool::Blur] {
+            let mut original = crop();
+            original.apply(1, mark(tool, [[10, 6], [30, 30]])).unwrap();
+            let redacted = original.render(2).unwrap();
+            original
+                .apply(2, mark(Tool::Box, [[15, 10], [44, 31]]))
+                .unwrap();
+            let mut pin = snapshot(&original, 3).unwrap();
+            assert_eq!(pin.image, redacted);
+            assert_eq!(pin.edit.marks.len(), 1);
+            assert_eq!(pin.edit.marks[0].points, [[5, 4], [34, 25]]);
+            assert_eq!(pin.render(3).unwrap(), original.render(3).unwrap());
+            assert_eq!(pin.apply(3, Action::Undo).unwrap_err(), "empty");
+            assert_eq!(pin.apply(3, Action::Redo).unwrap_err(), "empty");
+            pin.apply(3, Action::Delete(0)).unwrap();
+            assert_eq!(pin.render(4).unwrap(), redacted);
+        }
+    }
+    #[test]
+    fn clipped_shapes_never_bring_in_hidden_pixels_or_geometry() {
+        let mut original = crop();
+        original
+            .apply(1, mark(Tool::Line, [[0, 10], [52, 33]]))
+            .unwrap();
+        assert!(matches!(snapshot(&original, 1), Err("stale")));
+        let pin = snapshot(&original, 2).unwrap();
+        assert_eq!(pin.image.dimensions(), (40, 30));
+        assert_eq!(pin.image, original.render(2).unwrap());
+        assert!(pin.edit.marks.is_empty());
+    }
+    #[test]
+    fn pin_rejects_other_windows_and_released_ids() {
+        let pins = Pins::default();
+        for label in ["main", "capture-3", "pin-4"] {
+            assert_eq!(pins.access(label, 3, |_| Ok(())), Err("denied"));
+        }
+        assert_eq!(pins.access("pin-3", 3, |_| Ok(())), Err("stale"));
+    }
+    #[test]
+    fn zoom_keeps_pointer_fixed_on_negative_monitor() {
+        let next = resize_around(
+            Pos::new(-900, 65),
+            Size::new(300, 400),
+            Size::new(600, 800),
+            0.3,
+            0.75,
+        );
+        assert_eq!(next, Pos::new(-990, -235));
+    }
+}

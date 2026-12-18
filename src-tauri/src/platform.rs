@@ -212,3 +212,40 @@ mod win {
 }
 #[cfg(windows)]
 pub use win::*;
+
+#[cfg(target_os = "macos")]
+pub fn pin_alpha(window: &tauri::WebviewWindow, alpha: f64) -> Result<()> {
+    extern "C" {
+        fn gs_pin_alpha(handle: *mut std::ffi::c_void, alpha: f64);
+    }
+    let w = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tx.send(
+                w.ns_window()
+                    .map(|handle| unsafe { gs_pin_alpha(handle, alpha) })
+                    .is_ok(),
+            );
+        })
+        .map_err(|_| "window")?;
+    if rx.recv_timeout(std::time::Duration::from_secs(3)) == Ok(true) {
+        Ok(())
+    } else {
+        Err("window")
+    }
+}
+
+#[cfg(windows)]
+pub fn pin_alpha(window: &tauri::WebviewWindow, alpha: f64) -> Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let hwnd = window.hwnd().map_err(|_| "window")?.0 as *mut std::ffi::c_void;
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as i32);
+        if SetLayeredWindowAttributes(hwnd, 0, (255. * alpha).round() as u8, LWA_ALPHA) == 0 {
+            return Err("window");
+        }
+    }
+    Ok(())
+}

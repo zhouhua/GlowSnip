@@ -531,14 +531,14 @@ dialog .primary {
 .toolbar,
 .properties {
   max-width: calc(100vw - 8px);
-  height: 40px;
-  border-radius: 10px;
+  height: 44px;
+  border-radius: 11px;
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 6px;
   background: var(--paper);
   box-shadow: var(--lift);
-  padding: 4px 5px;
+  padding: 6px 8px;
   color: var(--ink);
 }
 .toolbar button {
@@ -576,11 +576,14 @@ dialog .primary {
   background: var(--active);
 }
 .properties {
+  max-width: 100%;
+  gap: 5px;
   left: 0;
   width: max-content;
 }
 .properties button {
-  width: 29px;
+  width: 30px;
+  height: 30px;
 }
 .properties i {
   display: block;
@@ -644,12 +647,23 @@ dialog .primary {
 .properties .remove-mark {
   color: #e0464e;
 }
-.properties .strength {
-  width: 48px;
-  font-size: 13px;
-  font-weight: 500;
+.toolbar .badge-size svg {
+  width: 100%;
+  height: 100%;
 }
-
+@media (max-width: 575px) {
+  .toolbar,
+  .properties {
+    gap: 3px;
+    padding-inline: 5px;
+  }
+  .toolbar b {
+    margin-inline: 1px;
+  }
+  .toolbar button {
+    min-width: 0;
+  }
+}
 .text-input {
   position: absolute;
   display: block;
@@ -686,7 +700,7 @@ dialog .primary {
   margin: 0 3px;
 }
 .text-properties .swatch {
-  width: 23px;
+  width: 27px;
 }
 .text-properties .swatch i {
   width: 14px;

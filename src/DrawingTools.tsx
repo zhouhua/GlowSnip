@@ -87,16 +87,30 @@ export function DrawingTools({ mode, scale, weight, choose, change }: Props) {
           <button
             key={value}
             data-weight={value}
-            className={opacity ? 'strength' : ''}
             title={title}
             aria-label={title}
             aria-pressed={weight === physical(mode, value, scale)}
             onClick={() => change(value)}
           >
             {opacity ? (
-              value + '%'
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="8"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  fill="currentColor"
+                  fillOpacity={value / 100}
+                />
+              </svg>
             ) : isNumber(mode) ? (
-              [t('小', 'S'), t('中', 'M'), t('大', 'L')][i]
+              <span
+                style={{ display: 'flex', width: 12 + 5 * i, height: 12 + 5 * i }}
+                className="badge-size"
+              >
+                <BadgeIcon square={mode === 'squareNumber'} />
+              </span>
             ) : (
               <i style={{ width: size, height: size }} />
             )}

@@ -2,7 +2,7 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
-## 0.1.6 本地试用
+## 0.1.7 本地试用
 
 关闭主窗口后，macOS 点击程序坞图标，Windows 点击任务栏图标即可重新打开。也可从菜单栏或系统托盘选择「打开 GlowSnip」。使用「退出」完全结束进程。
 
@@ -23,6 +23,14 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 - 右键一次只退出当前层，依次为对象编辑、绘制工具、整次截图。没有激活工具时，退出对象编辑后直接回到选区。未编辑文字时 Esc 直接丢弃整次截图。
 - ⌘/Ctrl+A 全选，⌘/Ctrl+Z 撤销，⌘/Ctrl+Shift+Z 重做。Enter、⌘/Ctrl+C、双击空白选区或完成按钮复制，⌘/Ctrl+S 另存 PNG。取消保存对话框后可继续编辑。
 
+## 桌面贴图
+
+选区工具栏上点击图钉，截图会留在桌面并默认置顶。可同时保留多张。拖动图片移动，滚轮以鼠标为中心缩放，Shift + 滚轮精调，⌘ / Ctrl + 滚轮调整不透明度。悬停显示图标栏，右键在鼠标附近展开全部操作。点击取消置顶仍可保留贴图。Esc 关闭当前贴图。
+
+- 点击铅笔或按 ⌘ / Ctrl + E 进入二次标注。对勾应用，取消或 Esc 放弃本轮修改。编辑时恢复完全不透明，结束后恢复此前的窗口位置、大小和不透明度。
+- 普通标注保持可编辑，马赛克、模糊及实色遮挡在创建贴图或确认修改时永久合入底图。若普通标注的端点或笔迹越出裁切范围，本次贴图会将已有标注全部合入成图，确保不保留选区外的内容。仍可继续添加标注。
+- ⌘ / Ctrl + C 复制，⌘ / Ctrl + S 另存 PNG。缩放和透明度仅影响桌面显示。贴图暂时仅保留在内存中，关闭或退出前请另存需要的图片。
+
 ## 构建与检查
 
 建议 Node.js 24，使用 nvm 时先执行 `nvm use`。Node 23 不满足锁定的 Vitest 版本要求。需要 Rust stable、相应平台工具链、macOS 14+ 与支持 ScreenCaptureKit 的 SDK，或 Windows MSVC 构建环境与 WebView2。首次构建需要访问 npm、crates.io 和 rust-skia 的预编译依赖。
@@ -41,12 +49,12 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 | `npm run test:desktop` | 隐藏 WebView 验证前端输入、IPC、原生合成与退出 |
 | `npm run tauri build -- --bundles app` | 在 Mac 上构建应用包，位于 src-tauri/target/release/bundle/macos/ |
 
-测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。macOS 下先在隐藏主窗口模拟截图快捷键和缺少权限的响应，验证授权引导被调用一次，不打开真实系统设置。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次绘制三种遮挡，检查预览采样和导出 PNG 的全部像素。第四次模拟输入法选词和双击重编，核对中英文双行文字的属性、字形、背景和导出像素。第五次检查直线、区域高亮、荧光笔、两种序号的成图像素及序号重排。第六次验证越界绘制、丢失松手消息、失焦中断、标注命中、移动、缩放、改色、微调、右键逐层退出、强制叠画、删除及撤销重做，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现四次 exact match、一次 annotation pixels 和一次 cancel released，均为 true。
+测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。macOS 下先在隐藏主窗口模拟截图快捷键和缺少权限的响应，验证授权引导被调用一次，不打开真实系统设置。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次绘制三种遮挡，检查预览采样和导出 PNG 的全部像素。第四次模拟输入法选词和双击重编，核对中英文双行文字的属性、字形、背景和导出像素。第五次检查直线、区域高亮、荧光笔、两种序号的成图像素及序号重排。第六次验证贴图创建、置顶切换、缩放、不透明度、遮挡合并、标注取消与确认、关闭释放。第七次验证越界绘制、丢失松手消息、失焦中断、标注命中、移动、缩放、改色、微调、右键逐层退出、强制叠画、删除及撤销重做，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现四次 exact match、一次 annotation pixels、一次 Pin mask, edit, discard and close 和一次 cancel released，均为 true。
 
 ## 实现范围
 
 - Rust 持有原帧、会话版本和已提交的编辑。预览启动时通过二进制 IPC 传一次像素副本，拖动和动画不逐帧传图。React 与 WebView 负责手势、SVG 预览和 CSS 流光。无标注直接裁切。文字使用系统字体，在 WebView 内按实际倍率单独栅格化，Rust 校验图层尺寸和内容格式，再由 Skia CPU 与其他标注合成。PNG 不附带文字原文或撤销记录。编辑预览与成图可能存在抗锯齿差异。GPU / SkSL 渲染尚未接入。
-- macOS 使用 ScreenCaptureKit，Windows 暂用 GDI。当前捕获一次只覆盖一个显示器，尚未实现唤起后换屏、内容级识别、历史记录、贴图、长截图、OCR、翻译、AI 和录屏等后续功能。
+- macOS 使用 ScreenCaptureKit，Windows 暂用 GDI。当前捕获一次只覆盖一个显示器，尚未实现唤起后换屏、内容级识别、历史记录、贴图持久化、长截图、OCR、翻译、AI 和录屏等后续功能。
 - 工程内的山景练习图来自 [GlowSnip 自有 Figma 插画](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-10)。流光使用已有光谱配色，图标见 `public/mark.svg`。直接依赖声明见 [THIRD_PARTY_NOTICES](src-tauri/THIRD_PARTY_NOTICES.txt)。构建不依赖外部设计文件或博客。
 
 ## 可复用的权限引导

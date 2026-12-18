@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod annotation;
+mod pin;
 mod platform;
 mod redaction;
 mod session;
@@ -269,9 +270,23 @@ fn edit(
     action: Action,
     state: State<Desktop>,
 ) -> Result<Edit> {
+    if window.label().starts_with("pin-") {
+        return window
+            .state::<pin::Pins>()
+            .edit(window.label(), id, revision, action);
+    }
     state.access(window.label(), id, |a| a.data.apply(revision, action))
 }
 
+fn copy_image(out: &image::RgbaImage) -> Result<()> {
+    let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
+    cb.set_image(arboard::ImageData {
+        width: out.width() as _,
+        height: out.height() as _,
+        bytes: out.as_raw().into(),
+    })
+    .map_err(|_| "copy")
+}
 fn finish(window: &WebviewWindow, id: u64, state: &Desktop, restore: bool) -> Result<()> {
     if window.label() != format!("capture-{id}") || !state.release(id) {
         return Err("stale");
@@ -291,7 +306,7 @@ async fn cancel(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Re
     #[cfg(feature = "smoke-test")]
     if cfg!(feature = "smoke-test") {
         finish(&window, id, &state, false)?;
-        let clean = id == 6
+        let clean = id == 7
             && smoke::DIALOG_DISMISSED.load(Ordering::SeqCst)
             && state.current.lock().map_err(|_| "session")?.is_none();
         println!("cancel released session {id}: {clean}");
@@ -339,13 +354,7 @@ async fn export(
             if a.data.edit.revision != revision {
                 return Err("stale");
             }
-            let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
-            cb.set_image(arboard::ImageData {
-                width: out.width() as _,
-                height: out.height() as _,
-                bytes: out.as_raw().into(),
-            })
-            .map_err(|_| "copy")
+            copy_image(&out)
         })?;
     }
     finish(&window, id, &state, restore)
@@ -440,8 +449,12 @@ fn main() {
     }
     tauri::Builder::default()
         .manage(Desktop::default())
+        .manage(pin::Pins::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            pin::pin_capture,
+            pin::pin_pixels,
+            pin::pin_action,
             begin,
             metadata,
             pixels,

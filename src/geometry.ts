@@ -27,23 +27,33 @@ export function resize(r: Region, side: string, [a, b]: Point): Region {
     h: side.includes('s') ? Math.max(1, b - y) : r.y + r.h - y,
   }
 }
-export function fit({ width, height }: Surface, w: number, h: number, screen: boolean): Region {
+export function fit(
+  { width, height }: Surface,
+  w: number,
+  h: number,
+  screen: boolean,
+  pin = false,
+): Region {
   if (screen) return { x: 0, y: 0, w, h }
-  const scale = Math.min((w - 48) / width, (h - 144) / height)
+  const scale = Math.min(pin ? 1 : Infinity, (w - 48) / width, (h - 144) / height)
   return {
     x: (w - width * scale) / 2,
-    y: (h - height * scale) / 2,
+    y: (h - height * scale - (pin ? 96 : 0)) / 2,
     w: width * scale,
     h: height * scale,
   }
 }
-export function position(r: Region, w: number, h: number, panel: boolean) {
+// 14 actions, two dividers, 6px gaps and 8px horizontal padding.
+export const toolbarWidth = 14 * 32 + 2 * 7 + 15 * 6 + 16
+export function position(r: Region, w: number, h: number, panel: boolean, pin = false) {
   const top = r.y + r.h + 8
-  const above = top + 40 > h && r.y >= 48
-  const y = above ? r.y - 48 : top + 40 <= h ? top : h - 50
+  const space = panel ? 96 : 44
+  const above = top + space > h && (r.y >= space + 8 || (top + 44 > h && r.y >= 52))
+  const y = above ? r.y - 52 : top + 44 <= h ? top : Math.max(0, h - 52)
+  const width = w < 576 ? 509 - (pin ? 70 : 0) : toolbarWidth - (pin ? 76 : 0)
   return {
-    left: clamp(r.x + r.w - 440, 4, Math.max(4, w - 444)),
+    left: clamp(r.x + r.w - width, 4, Math.max(4, w - width - 4)),
     top: y,
-    panelTop: panel && (above || y + 92 > h) && y >= 50 ? -48 : 48,
+    panelTop: panel && (above || y + 96 > h) && y >= 52 ? -52 : 52,
   }
 }

@@ -15,6 +15,7 @@ import {
   Redo2,
   RectangleHorizontal,
   Grid2X2,
+  Pin,
   Trash2,
   Type,
   Undo2,
@@ -110,9 +111,12 @@ function Magnifier({
   )
 }
 
-export function Editor({ id }: { id: number }) {
+type PinEditor = { image: ImageData; edit: Edit; finish: (revision?: number) => Promise<void> }
+export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [meta, setMeta] = useState<Meta>()
-  const [data, setData] = useState<Edit>({ region: null, marks: [], revision: 0, redo: false })
+  const [data, setData] = useState<Edit>(
+    pin?.edit ?? { region: null, marks: [], revision: 0, redo: false },
+  )
   const [size, setSize] = useState([innerWidth, innerHeight])
   const [cursor, setCursor] = useState<Point>()
   const [hover, setHover] = useState<Region>()
@@ -146,7 +150,7 @@ export function Editor({ id }: { id: number }) {
   const locked = useRef(false)
   const [width, height] = size
   const view = meta
-    ? fit(meta, width, height, meta.source === 'screen')
+    ? fit(meta, width, height, meta.source === 'screen', !!pin)
     : { x: 0, y: 0, w: 1, h: 1 }
   const sx = (meta?.width ?? 1) / view.w,
     sy = (meta?.height ?? 1) / view.h
@@ -161,15 +165,47 @@ export function Editor({ id }: { id: number }) {
         h: selected.h / sy,
       }
     : undefined
-  const bar = rect ? position(rect, width, height, !!mode) : null
+  const panel = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = panel.current
+    const parent = el?.parentElement
+    const activeButton = parent?.querySelector<HTMLElement>(':scope > button[aria-pressed=true]')
+    if (el && parent && activeButton) {
+      const center = activeButton.offsetLeft + activeButton.offsetWidth / 2
+      el.style.left =
+        clamp(center - el.offsetWidth / 2, 0, Math.max(0, parent.offsetWidth - el.offsetWidth)) +
+        'px'
+    }
+  }, [mode, focus, writing !== undefined, width, !!drag])
+  const bar = rect ? position(rect, width, height, !!mode, !!pin) : null
   const style = { left: view.x, top: view.y, width: view.w, height: view.h }
   const project = (x: number, y: number) => toPixel([x, y], view, meta!)
   const hideTools = !!drag || !data.region
   const close = () => {
-    if (!locked.current) void native.cancel(id)
+    if (locked.current) return
+    if (pin) void pin.finish().catch((e) => setError(errorText(e)))
+    else void native.cancel(id)
   }
   useEffect(() => {
     async function ready() {
+      if (pin) {
+        const { image } = pin
+        const base = canvas.current!
+        base.width = image.width
+        base.height = image.height
+        base.getContext('2d')!.putImageData(image, 0, 0)
+        source.current = image
+        setMeta({
+          id,
+          width: image.width,
+          height: image.height,
+          glow: false,
+          windows: [],
+          source: 'pin',
+        })
+        setGlow(false)
+        return
+      }
       const details = await native.meta(id)
       const raw = await native.pixels(id)
       const base = canvas.current!
@@ -183,7 +219,7 @@ export function Editor({ id }: { id: number }) {
     }
     const measure = () => setSize([innerWidth, innerHeight])
     window.addEventListener('resize', measure)
-    ready().catch(() => native.loadFailed(id))
+    ready().catch(() => (pin ? pin.finish() : native.loadFailed(id)))
     return () => window.removeEventListener('resize', measure)
   }, [id])
 
@@ -339,14 +375,16 @@ export function Editor({ id }: { id: number }) {
     } else if (tool === 'cover' && 'color' in style) setCoverColor(style.color)
     else if (tool) setStyles({ ...styles, [tool]: { ...styleFor(tool), ...style } })
   }
-  async function output(save: boolean) {
+  async function output(save: boolean, stick = false) {
     if (!data.region || active.current || locked.current) return
     const next = writing ? await finishText() : data
     if (!next) return
     locked.current = true
     setError('')
     try {
-      await native.export(id, next.revision, save)
+      if (pin) await pin.finish(next.revision)
+      else if (stick) await native.pin(id, next.revision)
+      else await native.export(id, next.revision, save)
     } catch (e) {
       if (e !== 'dismissed') setError(errorText(e))
     } finally {
@@ -375,6 +413,7 @@ export function Editor({ id }: { id: number }) {
     if (!side && !contains(view, [e.clientX, e.clientY])) return
     if (origin && !side && !contains(origin, p)) return
     setFocus(editing?.index)
+    if (pin && !editing && !tool) return
     if (tool === 'text' && origin && !side && !editing) {
       e.preventDefault()
       setError('')
@@ -537,15 +576,19 @@ export function Editor({ id }: { id: number }) {
         return
       }
       if (drag || locked.current) return
+      if (pin && cmd && k === 'c') {
+        e.preventDefault()
+        return
+      }
       if (k === 'enter' || (cmd && ['c', 's'].includes(k))) {
         e.preventDefault()
         if (!e.repeat) void output(k === 's')
         return
       }
-      if (k === 'g' && !cmd) setGlow(!glow)
+      if (!pin && k === 'g' && !cmd) setGlow(!glow)
       if (cmd && k === 'a') {
         e.preventDefault()
-        void apply({ op: 'select', value: full(meta) })
+        if (!pin) void apply({ op: 'select', value: full(meta) })
         return
       }
       if (cmd && k === 'z') {
@@ -568,7 +611,7 @@ export function Editor({ id }: { id: number }) {
             op: 'replace',
             value: { index: focus, mark: transform(current, data.region, '', dx, dy) },
           })
-        } else void apply({ op: 'select', value: move(data.region, dx, dy, meta) })
+        } else if (!pin) void apply({ op: 'select', value: move(data.region, dx, dy, meta) })
       }
     }
     window.addEventListener('keydown', keys)
@@ -653,7 +696,7 @@ export function Editor({ id }: { id: number }) {
               </clipPath>
             )}
             <g clipPath="url(#crop)">
-              {data.region && !mode && (
+              {!pin && data.region && !mode && (
                 <rect
                   className="crop-hit"
                   x={data.region.x}
@@ -687,7 +730,7 @@ export function Editor({ id }: { id: number }) {
           </svg>
         )}
         {!rect && <div className="shade" />}
-        {rect && selected && (
+        {!pin && rect && selected && (
           <div
             className={
               'spot ' +
@@ -800,21 +843,34 @@ export function Editor({ id }: { id: number }) {
             <Redo2 />
           </button>
           <b />
-          <button title={t('保存 PNG', 'Save PNG')} onClick={() => output(true)}>
-            <Download />
-          </button>
+          {!pin && (
+            <>
+              <button
+                className="pin-capture"
+                title={t('贴到桌面', 'Pin to desktop')}
+                aria-label={t('贴到桌面', 'Pin to desktop')}
+                onClick={() => output(false, true)}
+              >
+                <Pin />
+              </button>
+              <button title={t('保存 PNG', 'Save PNG')} onClick={() => output(true)}>
+                <Download />
+              </button>
+            </>
+          )}
           <button title={t('取消', 'Cancel')} onClick={close}>
             <X />
           </button>
           <button
             className="complete"
-            title={t('复制并完成', 'Copy and finish')}
+            title={pin ? t('应用到贴图', 'Apply to pin') : t('复制并完成', 'Copy and finish')}
             onClick={() => output(false)}
           >
             <Check />
           </button>
           {mode && (
             <div
+              ref={panel}
               className={'properties' + (mode === 'text' ? ' text-properties' : '')}
               style={{ top: bar.panelTop }}
               onMouseDown={(e) => {

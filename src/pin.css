@@ -1,0 +1,80 @@
+.pin-view {
+  position: fixed;
+  inset: 0;
+  background: var(--paper);
+}
+.pin-view::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px #80859970;
+}
+.pin-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: grab;
+}
+.pin-image:active {
+  cursor: grabbing;
+}
+.pin-actions {
+  display: flex;
+  gap: 5px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--lift);
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  max-width: calc(100% - 14px);
+  overflow: auto;
+  scrollbar-width: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.pin-view:is(:hover, .menu-open) .pin-actions,
+.pin-actions:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.pin-actions button {
+  flex: 0 0 28px;
+  height: 28px;
+  padding: 0;
+}
+.pin-actions [aria-pressed='true'] {
+  background: var(--active);
+  color: var(--accent);
+}
+.pin-view [role='status'] {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #141620dc;
+  color: white;
+  padding: 6px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.pin-view.menu-open .pin-actions {
+  right: auto;
+  display: grid;
+  grid-template-columns: repeat(3, 28px);
+  width: 104px;
+  max-width: calc(100% - 8px);
+}
+@media (max-width: 218px) {
+  .pin-view:not(.menu-open) .pin-actions button:not([data-action='edit'], [data-action='close']) {
+    display: none;
+  }
+}

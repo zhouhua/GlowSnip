@@ -63,6 +63,26 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
+  const checkToolbar = () => {
+    const toolbar = document.querySelector('.toolbar')
+    const panel = toolbar.querySelector('.properties')
+    if (
+      Array.from(toolbar.querySelectorAll('button')).some((b) => b.textContent.trim() || !b.title)
+    )
+      throw Error('Expected icons with tooltips')
+    if (
+      getComputedStyle(toolbar).columnGap !== '6px' ||
+      getComputedStyle(panel).columnGap !== '5px'
+    )
+      throw Error('Toolbar gap')
+    const active = toolbar
+      .querySelector(':scope > button[aria-pressed=true]')
+      .getBoundingClientRect()
+    const bounds = panel.getBoundingClientRect()
+    const mid = (active.left + active.right) / 2
+    if (mid < bounds.left || mid > bounds.right || bounds.left < 0 || bounds.right > innerWidth)
+      throw Error('Misaligned controls')
+  }
   const wait = () => new Promise((resolve) => setTimeout(resolve, 55))
   const tool = (kind) => document.querySelector('[data-tool="' + kind + '"]').click()
   if (location.search.endsWith('=3')) {
@@ -84,6 +104,7 @@ let checkpoint = 0
     }
     tool('mosaic')
     await waitFor(() => document.querySelector('[data-mask=mosaic]'))
+    checkToolbar()
     await draw([336, 248], [240, 200], 1)
     if (pixel(240, 200) !== '47,101,132,255' || pixel(263, 223) !== '47,101,132,255')
       throw Error('Mosaic preview')
@@ -172,11 +193,13 @@ let checkpoint = 0
     await draw('line', [220, 180], [370, 180])
     await choose('[data-tool=highlight]')
     await choose('[data-weight="20"]')
+    checkToolbar()
     await draw('highlight', [383, 253], [218, 209])
     await choose('[data-tool=pen]')
     await choose('[data-variant=highlighter]')
     await draw('highlighter', [230, 300], [355, 300])
     await choose('[data-tool=number]')
+    checkToolbar()
     await draw('number', [460, 207])
     await choose('[data-variant=squareNumber]')
     await draw('squareNumber', [540, 300])
@@ -191,6 +214,22 @@ let checkpoint = 0
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true }))
     await waitFor(() => labels() === '1,2')
     document.querySelector('.complete').click()
+    return
+  }
+  if (location.search.endsWith('=6')) {
+    tool('mosaic')
+    await waitFor(() => document.querySelector('[data-mask=cover]'))
+    document.querySelector('[data-mask=cover]').click()
+    await waitFor(() => document.querySelector('[data-mask=cover][aria-pressed=true]'))
+    pointer('pointerdown', [230, 190])
+    pointer('pointerup', [270, 230])
+    await waitFor(() => document.querySelector('[data-kind=cover]'))
+    tool('box')
+    await waitFor(() => document.querySelector('[data-tool=box][aria-pressed=true]'))
+    pointer('pointerdown', [330, 220])
+    pointer('pointerup', [480, 320])
+    await waitFor(() => document.querySelector('[data-kind=box]'))
+    document.querySelector('.pin-capture').click()
     return
   }
   tool('box')

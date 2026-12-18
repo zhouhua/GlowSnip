@@ -15,6 +15,7 @@ import { PermissionRow, usePermissionGuide } from '../packages/permission-guide/
 import { defaultShortcut, labels, recordShortcut, storedShortcut } from './shortcut'
 import { t, zh, mac, errorText } from './strings'
 import { Editor } from './Editor'
+import { PinnedImage } from './PinnedImage'
 import './style.css'
 
 function Keys({ value }: { value: string }) {
@@ -281,7 +282,9 @@ function Handles() {
   )
 }
 document.documentElement.lang = zh ? 'zh-CN' : 'en'
-const session = new URLSearchParams(location.search).get('capture')
+const query = new URLSearchParams(location.search)
+const session = query.get('capture'),
+  pin = query.get('pin')
 createRoot(document.getElementById('root')!).render(
-  session ? <Editor id={Number(session)} /> : <Home />,
+  pin ? <PinnedImage id={Number(pin)} /> : session ? <Editor id={Number(session)} /> : <Home />,
 )
