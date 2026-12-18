@@ -560,3 +560,208 @@
     width: 110px;
   }
 }
+
+.library .import-btn {
+  border: 1px solid var(--border);
+  background: var(--paper);
+  height: 36px;
+  color: var(--ink);
+  margin: 0 0 17px;
+  font-size: 13px;
+}
+.library .import-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.library .icon-btn {
+  width: 35px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  color: var(--sub);
+}
+.library .icon-btn[aria-pressed='true'] {
+  background: var(--active);
+  color: var(--accent);
+}
+.library .icon-btn svg,
+.batch-bar svg,
+.check-marker svg {
+  width: 17px;
+  height: 17px;
+}
+.tag-filter,
+.batch-bar,
+.entry-tags,
+.tag-chips,
+.pin-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tag-filter,
+.pin-tabs {
+  padding-top: 16px;
+  overflow: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+.tag-filter > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.tag-filter button,
+.tag-chips button,
+.pin-tabs button {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--sub);
+  height: 30px;
+  white-space: nowrap;
+}
+.tag-filter button[aria-pressed='true'],
+.pin-tabs button[aria-pressed='true'],
+.pin-cards button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--active);
+}
+.batch-bar {
+  margin-top: 14px;
+  padding: 5px 9px;
+  background: var(--sidebar);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.batch-bar span {
+  flex: 1;
+}
+.batch-bar button {
+  height: 30px;
+  padding: 0 7px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.batch-bar button:first-child {
+  color: var(--accent);
+}
+.check-marker {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: 26px;
+  height: 26px;
+  color: var(--sub);
+  background: var(--paper);
+  box-shadow: var(--lift);
+  border-radius: 6px;
+}
+.chosen .check-marker {
+  color: var(--accent);
+}
+.entry-tags {
+  overflow: hidden;
+  margin-top: 8px;
+  white-space: nowrap;
+}
+.entry-tags span,
+.tag-chips button {
+  background: var(--soft);
+  color: var(--sub);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.entry-tags span {
+  padding: 3px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.tag-chips {
+  flex-wrap: wrap;
+  margin: 12px 0;
+  max-height: 150px;
+  overflow: auto;
+}
+.tag-chips button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 28px;
+}
+.library-grid .entry-actions {
+  bottom: auto;
+  top: 8px;
+  max-width: calc(100% - 12px);
+}
+.library-grid .entry-actions button {
+  min-width: 0;
+}
+.pin-tabs .icon-btn {
+  margin-left: auto;
+}
+.pin-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 26px 18px;
+  margin-top: 18px;
+}
+.pin-cards article {
+  min-width: 0;
+}
+.pin-cards .entry-actions {
+  margin-top: 10px;
+  gap: 6px;
+}
+.pin-cards .restore {
+  font-size: 13px;
+  background: var(--active);
+  color: var(--accent);
+}
+.drop-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: fixed;
+  inset: 14px;
+  z-index: 10;
+  background: var(--paper);
+  opacity: 0.94;
+  border: 2px dashed var(--accent);
+  color: var(--accent);
+  border-radius: 14px;
+  gap: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.drop-hint svg {
+  width: 40px;
+  height: 40px;
+}
+@media (max-width: 940px) {
+  .library .finder {
+    width: 156px;
+  }
+  .library-head {
+    gap: 6px;
+  }
+  .library-list .entry-scroll {
+    flex-basis: 39%;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .pin-tabs button[aria-pressed='true'],
+  .batch-bar button:first-child,
+  .tag-filter button[aria-pressed='true'],
+  .pin-cards button[aria-pressed='true'],
+  .check-marker,
+  .chosen .check-marker,
+  .library .icon-btn[aria-pressed='true'],
+  .pin-cards .restore {
+    color: #b7b9ff;
+  }
+}

@@ -28,3 +28,11 @@ it('combines type and favorite filters with title, date or resolution', () => {
   expect(groups([a, b], true, '03-01', '', '截图').size).toBe(0)
   expect(groups([b], true, '截图 23:59', '', '截图').get(dayKey(b.created))).toEqual([b])
 })
+it('applies an exact tag filter and also searches partial tag names', () => {
+  const tagged = { ...a, tags: ['项目评审', '本周'] }
+  expect(groups([tagged, b], false, '评审', '', '截图', '本周').get(dayKey(a.created))).toEqual([
+    tagged,
+  ])
+  expect(groups([tagged, b], false, '', '', '截图', '项目').size).toBe(0)
+  expect(groups([tagged, b], false, '', '', '截图', '本周').size).toBe(1)
+})

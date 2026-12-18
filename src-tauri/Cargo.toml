@@ -1,6 +1,6 @@
 [package]
 name = "glowsnip"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2021"
 build = "build.rs"
 
@@ -14,7 +14,7 @@ tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 skia-safe = "=0.159.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 arboard = "3"
 base64 = "0.23.1"
 rfd = { version = "0.15", default-features = false }

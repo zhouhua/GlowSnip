@@ -200,7 +200,7 @@ fn monitor(app: AppHandle) {
         }));
     }
 }
-fn with_archive<T>(pins: &Pins, f: impl FnOnce(&mut Archive) -> Result<T>) -> Result<T> {
+pub(super) fn with_archive<T>(pins: &Pins, f: impl FnOnce(&mut Archive) -> Result<T>) -> Result<T> {
     let mut archive = pins
         .archive
         .get()
@@ -225,7 +225,7 @@ pub fn install(app: &AppHandle) -> Result<Preferences> {
     std::thread::spawn(move || monitor(handle));
     Ok(prefs)
 }
-async fn reopen(app: &AppHandle, mut l: Layout, id: u64) -> Result<()> {
+pub(super) async fn reopen(app: &AppHandle, mut l: Layout, id: u64) -> Result<()> {
     let pins = app.state::<Pins>();
 
     let doc = with_archive(&pins, |a| a.read(l, id))?;
@@ -343,6 +343,8 @@ pub fn menu_event(app: &AppHandle, id: &str) {
     std::thread::spawn(move || {
         if let Err(e) = update(&handle, &action) {
             report(&handle, e)
+        } else {
+            let _ = handle.emit_to("main", "pins-changed", ());
         }
     });
 }
@@ -369,7 +371,18 @@ pub async fn fixture_restore(app: &AppHandle) -> Result<()> {
     if item.closed.is_none() || !item.locked || item.expanded.is_none() {
         return Err("layout");
     }
+    let main = app.get_webview_window("main").ok_or("window")?;
+    let cards = panel::pin_list(main.clone(), app.state()).await?;
+    if cards.len() != 1 {
+        return Err("stale");
+    }
+    panel::pin_preview(main.clone(), item.key, app.state()).await?;
     reopen(app, *item, 900).await?;
+    panel::pin_control(main.clone(), item.key, panel::Control::Lock, app.state()).await?;
+    if pins.access("pin-900", 900, |p| Ok(p.layout.locked))? {
+        return Err("locked");
+    }
+    panel::pin_control(main, item.key, panel::Control::Lock, app.state()).await?;
     let window = app.get_webview_window("pin-900").ok_or("window")?;
     if window.is_visible().map_err(|_| "window")? {
         return Err("window");

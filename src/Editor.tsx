@@ -11,6 +11,7 @@ import {
   Check,
   Circle,
   CornerDownLeft,
+  Copy,
   Download,
   Redo2,
   RectangleHorizontal,
@@ -150,6 +151,12 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const activeStyle = mode ? styleFor(mode) : undefined
   const [glow, setGlow] = useState(true)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), 1500)
+    return () => clearTimeout(timer)
+  }, [notice])
   const canvas = useRef<HTMLCanvasElement>(null)
   const source = useRef<ImageData | null>(null)
   const locked = useRef(false)
@@ -182,7 +189,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         'px'
     }
   }, [mode, focus, writing !== undefined, width, !!drag])
-  const bar = rect ? position(rect, width, height, !!mode, !!pin) : null
+  const bar = rect ? position(rect, width, height, !!mode, !!pin && !pin.history) : null
   const style = { left: view.x, top: view.y, width: view.w, height: view.h }
   const project = (x: number, y: number) => toPixel([x, y], view, meta!)
   const hideTools = !!drag || !data.region
@@ -401,14 +408,17 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     } else if (tool === 'cover' && 'color' in style) setCoverColor(style.color)
     else if (tool) setStyles({ ...styles, [tool]: { ...styleFor(tool), ...style } })
   }
-  async function output(save: boolean, stick = false) {
+  async function output(save: boolean, stick = false, copyDraft = false) {
     if (!data.region || active.current || locked.current) return
     const next = writing ? await finishText() : data
     if (!next) return
     locked.current = true
     setError('')
     try {
-      if (pin) await pin.finish(next.revision)
+      if (pin?.history && (save || copyDraft)) {
+        await native.draftOutput(id, next.revision, save)
+        setNotice(save ? t('已另存 PNG', 'PNG saved') : t('已复制', 'Copied'))
+      } else if (pin) await pin.finish(next.revision)
       else if (stick) await native.pin(id, next.revision)
       else await native.export(id, next.revision, save)
     } catch (e) {
@@ -611,6 +621,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       if (drag || locked.current) return
       if (pin && cmd && k === 'c') {
         e.preventDefault()
+        if (pin.history && !e.repeat) void output(false, false, true)
         return
       }
       if (k === 'enter' || (cmd && ['c', 's'].includes(k))) {
@@ -890,6 +901,19 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             <Redo2 />
           </button>
           <b />
+          {pin?.history && (
+            <>
+              <button
+                title={t('复制图片', 'Copy image')}
+                onClick={() => output(false, false, true)}
+              >
+                <Copy />
+              </button>
+              <button title={t('另存 PNG', 'Save PNG')} onClick={() => output(true)}>
+                <Download />
+              </button>
+            </>
+          )}
           {!pin && (
             <>
               <button
@@ -996,6 +1020,11 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               )}
             </div>
           )}
+        </div>
+      )}
+      {notice && !error && (
+        <div role="status" className="toast">
+          {notice}
         </div>
       )}
       {error && (

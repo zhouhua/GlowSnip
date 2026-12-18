@@ -83,17 +83,53 @@ export type HistoryEntry = {
   bytes: number
   favorite: boolean
   title: string
-  kind: 'copy' | 'save' | 'edit'
+  kind: 'copy' | 'save' | 'edit' | 'import'
+  tags?: string[]
 }
 export type Policy = { enabled: boolean; days: number; mb: number }
 export type Catalog = { policy: Policy; items: HistoryEntry[] }
+export type PinCard = {
+  key: number
+  id: number | null
+  closed: number | null
+  hidden: boolean
+  locked: boolean
+  through: boolean
+  folded: boolean
+  top: boolean
+  editing: boolean
+  zoom: number
+  alpha: number
+  revision: number
+}
+export type PinControl =
+  | 'locate'
+  | 'show'
+  | 'hide'
+  | 'lock'
+  | 'through'
+  | 'top'
+  | 'fold'
+  | 'close'
+  | 'restore'
+export type Batch = { type: 'star' | 'delete' } | { type: 'add' | 'remove'; tag: string }
 export type Change =
+  | { op: 'batch'; ids: number[]; action: Batch }
   | { op: 'list' | 'clear' }
   | { op: 'settings'; policy: Policy }
   | { op: 'favorite'; id: number; value: boolean }
   | { op: 'rename'; id: number; title: string }
   | { op: 'delete'; id: number }
 export const native = {
+  onPins: (fn: () => void) => listen('pins-changed', fn),
+  pins: () => invoke<PinCard[]>('pin_list'),
+  pinPreview: (key: number) => invoke<ArrayBuffer>('pin_preview', { key }),
+  pinControl: (key: number, action: PinControl) => invoke<void>('pin_control', { key, action }),
+  importImage: (data: ArrayBuffer) => invoke<{ id: number; edit: Edit }>('import_image', data),
+  draftOutput: (id: number, revision: number, save: boolean) =>
+    invoke<void>('draft_output', { id, revision, save }),
+  exportMany: (ids: number[]) =>
+    invoke<{ written: number; failed: number }>('export_many', { ids }),
   history: (change: Change) => invoke<Catalog>('history', { change }),
   onHistory: (fn: () => void) => listen('history-changed', fn),
   historyImage: (id: number, thumbnail: boolean) =>

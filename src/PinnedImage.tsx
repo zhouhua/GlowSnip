@@ -43,6 +43,13 @@ export function PinnedImage({ id }: { id: number }) {
       .then(load)
       .catch(() => command({ op: 'close' }))
   }, [id])
+  useEffect(() => {
+    const refresh = () => {
+      if (!pending.current && !info?.edit) void run({ op: 'info' })
+    }
+    window.addEventListener('pin-refresh', refresh)
+    return () => window.removeEventListener('pin-refresh', refresh)
+  }, [info])
   useLayoutEffect(() => {
     if (!canvas.current || !image) return
     const element = canvas.current

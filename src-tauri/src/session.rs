@@ -219,7 +219,12 @@ impl Session {
         let info = ImageInfo::new(
             (r.w as i32, r.h as i32),
             ColorType::RGBA8888,
-            AlphaType::Premul,
+            // Imported PNG pixels and PNG output both use straight alpha.
+            if out.pixels().any(|p| p[3] != 255) {
+                AlphaType::Unpremul
+            } else {
+                AlphaType::Premul
+            },
             None,
         );
         {

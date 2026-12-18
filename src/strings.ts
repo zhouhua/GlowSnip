@@ -4,6 +4,25 @@ export const mac = /Mac/.test(navigator.platform)
 export const mod = mac ? '⌘' : 'Ctrl'
 export const errorText = (err: unknown) => {
   switch (String(err)) {
+    case 'format':
+      return t('无法读取图片，请选择有效的 PNG 或 JPEG。', 'Choose a valid PNG or JPEG image.')
+    case 'largeImage':
+      return t(
+        '图片过大，支持 64 MiB 以内、最多 6400 万像素的图片。',
+        'Choose an image up to 64 MiB and 64 megapixels.',
+      )
+    case 'exists':
+      return t('文件已存在，请使用新文件名。', 'File already exists. Choose a different name.')
+    case 'tag':
+      return t(
+        '每条记录最多 16 个标签，每个标签最长 32 个字符。',
+        'Use up to 16 tags per item and 32 characters per tag.',
+      )
+    case 'busy':
+      return t(
+        '正在处理其他操作，请稍后再试。',
+        'Another operation is in progress. Try again shortly.',
+      )
     case 'historyFull':
       return t(
         '截图已完成，图片超过历史容量上限，未记录。',

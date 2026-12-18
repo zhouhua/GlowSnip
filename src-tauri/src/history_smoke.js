@@ -50,6 +50,61 @@ let step = 0
   await wait(() => !q('.library-dialog') && q('.clear-history').disabled)
   q('nav button:nth-child(2)').click()
   await wait(() => cards().length === 1 && q('.star-entry[aria-pressed=true]'))
+  q('nav button:first-child').click()
+  const fixture = document.createElement('canvas')
+  fixture.width = 180
+  fixture.height = 96
+  const ctx = fixture.getContext('2d')
+  ctx.fillStyle = '#22aa66'
+  ctx.fillRect(0, 0, 180, 96)
+  const blob = await new Promise((resolve) => fixture.toBlob(resolve))
+  const transfer = new DataTransfer()
+  transfer.items.add(new File([blob], 'test.png', { type: 'image/png' }))
+  // Exercise both event routes using only in-memory data. Cancelling either
+  // imported draft must leave the catalog and original favorite unchanged.
+  for (const [eventName, property] of [
+    ['drop', 'dataTransfer'],
+    ['paste', 'clipboardData'],
+  ]) {
+    const e = new Event(eventName, { bubbles: true, cancelable: true })
+    Object.defineProperty(e, property, { value: transfer })
+    window.dispatchEvent(e)
+    await wait(() => q('.editor .marks'))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wait(() => q('.library') && cards().length === 1)
+  }
+  const input = q('input[type=file]')
+  input.files = transfer.files
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  await wait(() => q('.editor .marks'))
+  if (
+    q('.pixels').width !== 180 ||
+    Array.from(q('.pixels').getContext('2d').getImageData(12, 12, 1, 1).data).join(',') !==
+      '34,170,102,255'
+  )
+    throw Error()
+  q('.complete').click()
+  await wait(() => cards().length === 2)
+  q('.multi-select').click()
+  await wait(() => q('.batch-bar'))
+  q('.batch-bar button').click()
+  await wait(() => document.querySelectorAll('.chosen').length === 2)
+  q('.batch-bar button:nth-of-type(3)').click()
+  await wait(() => q('.library-dialog input'))
+  const tag = q('.library-dialog input')
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(tag, 'QA')
+  tag.dispatchEvent(new Event('input', { bubbles: true }))
+  await wait(() => q('.library-dialog .primary:enabled'))
+  q('.library-dialog .primary').click()
+  await wait(() => q('.tag-filter') && !q('.batch-bar'))
+  q('.multi-select').click()
+  await wait(() => q('.batch-bar'))
+  q('.batch-bar button').click()
+  await wait(() => q('.batch-bar button:nth-of-type(5):enabled'))
+  q('.batch-bar button:nth-of-type(5)').click()
+  await wait(() => q('.library-dialog .danger'))
+  q('.library-dialog .danger').click()
+  await wait(() => cards().length === 1 && q('.star-entry[aria-pressed=true]'))
   document.title = 'history-ok'
 })().catch(() => {
   document.title = 'history-error-' + step

@@ -494,12 +494,18 @@ fn main() {
         .manage(pin::Pins::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            history::files::import_image,
+            history::files::export_many,
+            history::files::draft_output,
             history::history,
             history::history_image,
             history::history_output,
             history::history_begin,
             history::history_pixels,
             history::history_finish,
+            pin::panel::pin_list,
+            pin::panel::pin_preview,
+            pin::panel::pin_control,
             pin::pin_capture,
             pin::pin_pixels,
             pin::pin_action,

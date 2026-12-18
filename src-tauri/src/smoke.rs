@@ -89,7 +89,7 @@ pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
         .on_document_title_changed(|w, title| {
             if title == "history-ok" {
                 let ok = history::fixture_check(w.app_handle()).is_ok();
-                println!("History masked, edited, favorited and cleared: {ok}");
+                println!("History masked, edited, favorited, cleared, imported, tagged and batch deleted: {ok}");
                 w.app_handle().exit(if ok { 0 } else { 1 })
             } else if let Some(n) = title.strip_prefix("history-error-") {
                 eprintln!(

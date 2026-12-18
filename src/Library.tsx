@@ -15,11 +15,15 @@ import {
   X,
   Expand,
   LockKeyhole,
-  ImageOff,
   Check,
   SquarePen,
   Images,
   ArrowRight,
+  ImagePlus,
+  Tags,
+  ListChecks,
+  CheckSquare,
+  Square,
 } from 'lucide-react'
 import {
   native,
@@ -31,6 +35,16 @@ import {
 } from './native'
 import { t, zh, errorText, mod } from './strings'
 import { groups, clock, dayKey } from './history'
+import {
+  type Prompt,
+  Modal,
+  TagDialog,
+  Confirm,
+  Picture,
+  defaultName,
+  titleOf,
+} from './LibraryDialogs'
+import { PinPanel } from './PinPanel'
 import { Editor } from './Editor'
 import './library.css'
 
@@ -46,199 +60,23 @@ type Props = {
   preferences: ReactNode
   children: ReactNode
 }
-type Page = 'history' | 'favorites' | 'settings'
-type Draft = { id: number; edit: Edit; image: ImageData }
-type Prompt =
-  | { op: 'clear' }
-  | { op: 'delete' | 'rename' | 'unstar'; item: HistoryEntry }
-  | { op: 'policy'; policy: Policy }
+type Page = 'history' | 'favorites' | 'settings' | 'pins'
+type Draft = { imported: boolean; id: number; edit: Edit; image: ImageData }
 const names = {
   history: t('历史记录', 'History'),
   favorites: t('我的收藏', 'Favorites'),
+  pins: t('贴图管理', 'Pins'),
   settings: t('偏好设置', 'Preferences'),
 }
 const sourceNames = {
   copy: t('复制截图', 'Copied'),
   save: t('保存截图', 'Saved'),
   edit: t('编辑副本', 'Edited'),
+  import: t('本地导入', 'Imported'),
 }
-const defaultName = t('截图', 'Screenshot')
-const titleOf = (e: HistoryEntry) => e.title || defaultName + ' ' + clock(e.created)
 const bytes = (n: number) =>
   n < 1000000 ? Math.ceil(n / 1000) + ' KB' : (n / 1000000).toFixed(1) + ' MB'
 const initial: Catalog = { items: [], policy: { enabled: true, days: 7, mb: 500 } }
-
-function Picture({ item, full = false }: { item: HistoryEntry; full?: boolean }) {
-  const node = useRef<HTMLDivElement>(null)
-  const [src, setSrc] = useState('')
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    let stale = false,
-      url = ''
-    const load = async () => {
-      try {
-        const raw = await native.historyImage(item.id, !full)
-        if (stale) return
-        url = URL.createObjectURL(new Blob([raw], { type: 'image/png' }))
-        setSrc(url)
-      } catch {
-        if (!stale) setFailed(true)
-      }
-    }
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          observer.disconnect()
-          void load()
-        }
-      },
-      { rootMargin: '150px' },
-    )
-    if (full) void load()
-    else observer.observe(node.current!)
-    return () => {
-      stale = true
-      observer.disconnect()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [item.id, full])
-  return (
-    <div ref={node} className={'history-image' + (full ? ' large-image' : '')}>
-      {src ? (
-        <img src={src} alt={titleOf(item)} draggable={false} />
-      ) : failed ? (
-        <ImageOff aria-label={t('加载失败', 'Load failed')} />
-      ) : null}
-    </div>
-  )
-}
-
-function Modal({
-  close,
-  children,
-  large = false,
-}: {
-  close: () => void
-  children: ReactNode
-  large?: boolean
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const el = ref.current!
-    el.showModal()
-    return () => el.close()
-  }, [])
-  return (
-    <dialog
-      className={large ? 'picture-dialog' : 'library-dialog'}
-      ref={ref}
-      onCancel={(e) => {
-        e.preventDefault()
-        close()
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close()
-      }}
-    >
-      <div>{children}</div>
-    </dialog>
-  )
-}
-
-function Confirm({
-  prompt,
-  close,
-  accept,
-}: {
-  prompt: Prompt
-  close: () => void
-  accept: (change: Change) => void
-}) {
-  const [title, setTitle] = useState('item' in prompt ? titleOf(prompt.item) : '')
-  const rename = prompt.op === 'rename'
-  const copy = {
-    clear: [
-      t('清空普通历史？', 'Clear history?'),
-      t(
-        '将删除所有未收藏的历史记录。收藏、贴图和另存的文件会保留。',
-        'Deletes all non-favorites. Pins, favorites and saved files stay intact.',
-      ),
-    ],
-    delete: [
-      t('删除这张截图？', 'Delete this screenshot?'),
-      t(
-        '此操作无法撤销。独立贴图和另存的文件会保留。',
-        'This cannot be undone. Pins and saved files stay intact.',
-      ),
-    ],
-    rename: [t('重命名', 'Rename'), t('标题仅保存在本机。', 'Titles stay on this device.')],
-    policy: [
-      t('调整历史保留策略？', 'Change retention?'),
-      t(
-        '超过新期限或容量的普通记录会被立即清理。收藏不受影响。',
-        'Older items beyond the new limits will be removed immediately. Favorites are exempt.',
-      ),
-    ],
-    unstar: [
-      t('取消收藏？', 'Remove favorite?'),
-      t(
-        '此截图已超出保留策略，取消收藏后可能被立即清理。',
-        'This capture can expire immediately under your current limits.',
-      ),
-    ],
-  }[prompt.op]
-  return (
-    <Modal close={close}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          switch (prompt.op) {
-            case 'clear':
-              accept(prompt)
-              break
-            case 'rename':
-              accept({ op: 'rename', id: prompt.item.id, title })
-              break
-            case 'delete':
-              accept({ op: 'delete', id: prompt.item.id })
-              break
-            case 'policy':
-              accept({ op: 'settings', policy: prompt.policy })
-              break
-            case 'unstar':
-              accept({ op: 'favorite', value: false, id: prompt.item.id })
-              break
-          }
-        }}
-      >
-        <h2>{copy[0]}</h2>
-        <p>{copy[1]}</p>
-        {rename && (
-          <input
-            aria-label={copy[0]}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            maxLength={100}
-            autoFocus
-            onFocus={(e) => e.target.select()}
-          />
-        )}
-        <footer>
-          <button type="button" onClick={close}>
-            {t('取消', 'Cancel')}
-          </button>
-          <button className={rename || prompt.op === 'policy' ? 'primary' : 'danger'}>
-            {rename
-              ? t('保存', 'Save')
-              : prompt.op === 'delete'
-                ? t('删除', 'Delete')
-                : t('确认', 'Confirm')}
-          </button>
-        </footer>
-      </form>
-    </Modal>
-  )
-}
 
 export function Library(props: Props) {
   const [page, setPage] = useState<Page>('history')
@@ -247,6 +85,12 @@ export function Library(props: Props) {
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
   const [list, setList] = useState(localStorage.libraryView === 'list')
+  const [tag, setTag] = useState('')
+  const [batch, setBatch] = useState<number[] | null>(null)
+  const [tagging, setTagging] = useState<HistoryEntry[]>()
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const [working, setWorking] = useState(false)
   const [selected, setSelected] = useState<number>()
   const [preview, setPreview] = useState<number>()
   const [prompt, setPrompt] = useState<Prompt>()
@@ -259,8 +103,18 @@ export function Library(props: Props) {
   const { items, policy } = catalog
   const favorites = items.filter((e) => e.favorite).length
   const usage = items.reduce((sum, e) => sum + (e.favorite ? 0 : e.bytes), 0)
-  const sections = groups(items, page === 'favorites', query, kind, defaultName)
+  const allTags = [...new Set(items.flatMap((i) => i.tags ?? []))].sort((a, b) =>
+    a.localeCompare(b),
+  )
+  const browsing = page === 'history' || page === 'favorites'
+  const sections = groups(items, page === 'favorites', query, kind, defaultName, tag)
   const visible = Array.from(sections.values()).flat()
+  const checked = new Set(batch)
+  const choices = visible.filter((item) => checked.has(item.id))
+  const ordinary = choices.filter((item) => !item.favorite)
+  function toggleItem(id: number) {
+    setBatch((prev) => (prev?.includes(id) ? prev.filter((n) => n !== id) : [...(prev ?? []), id]))
+  }
   const pick = visible.find((e) => e.id === selected) ?? visible[0]
   const enlarged = items.find((e) => e.id === preview)
   const today = new Date(),
@@ -280,6 +134,8 @@ export function Library(props: Props) {
       const next = await native.history(change)
       if (seq !== serial.current) return
       setCatalog(next)
+      setTag((old) => (next.items.some((i) => i.tags?.includes(old)) ? old : ''))
+      if (change.op === 'batch') setBatch(null)
       setFailure('')
       setPreview((id) => (next.items.some((e) => e.id === id) ? id : undefined))
     } catch (e) {
@@ -308,6 +164,8 @@ export function Library(props: Props) {
   function changePage(next: Page) {
     setMessage('')
     setPage(next)
+    setTag('')
+    setBatch(null)
     setKind('')
     setQuery('')
     setSelected(undefined)
@@ -341,17 +199,42 @@ export function Library(props: Props) {
       pending.current = false
     }
   }
-  async function edit(item: HistoryEntry) {
+  async function exportBatch() {
+    if (working || !choices.length) return
+    setWorking(true)
+    try {
+      const report = await native.exportMany(choices.map((i) => i.id))
+      const result = t('已导出 ' + report.written + ' 张', 'Exported ' + report.written)
+      if (report.failed)
+        setFailure(result + t('，失败 ' + report.failed + ' 张', ', failed ' + report.failed))
+      else {
+        setMessage(result)
+        setBatch(null)
+      }
+    } catch (e) {
+      if (e !== 'dismissed') setFailure(errorText(e))
+    } finally {
+      setWorking(false)
+    }
+  }
+  async function edit(item: HistoryEntry | File) {
     if (pending.current) return
     pending.current = true
     let token: number | undefined
     try {
-      const active = await native.historyBegin(item.id)
+      if (item instanceof File && item.size > 64 * 1024 * 1024) throw 'largeImage'
+      const active =
+        item instanceof File
+          ? await native.importImage(await item.arrayBuffer())
+          : await native.historyBegin(item.id)
       token = active.id
       const raw = await native.historyPixels(active.id)
-      const image = new ImageData(new Uint8ClampedArray(raw), item.width, item.height)
+      const region = active.edit.region
+      if (!region) throw 'format'
+      const image = new ImageData(new Uint8ClampedArray(raw), region.w, region.h)
       setPreview(undefined)
-      setDraft({ ...active, image })
+      setDraft({ ...active, image, imported: item instanceof File })
+      setFailure('')
     } catch (e) {
       if (token !== undefined) await native.historyFinish(token).catch(() => {})
       setFailure(errorText(e))
@@ -359,6 +242,48 @@ export function Library(props: Props) {
       pending.current = false
     }
   }
+  useEffect(() => {
+    if (draft || !native.available) return
+    const blocked = () => !!document.querySelector('dialog[open]')
+    const paste = (e: ClipboardEvent) => {
+      if (
+        blocked() ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      )
+        return
+      const file = e.clipboardData?.files[0]
+      if (file) {
+        e.preventDefault()
+        void edit(file)
+      }
+    }
+    const over = (e: DragEvent) => {
+      e.preventDefault()
+      if (!blocked() && e.dataTransfer?.types.includes('Files')) setDragging(true)
+    }
+    const leave = (e: DragEvent) => {
+      if (!e.relatedTarget) setDragging(false)
+    }
+    const drop = (e: DragEvent) => {
+      e.preventDefault()
+      setDragging(false)
+      if (blocked()) return
+      const files = e.dataTransfer?.files
+      if (files?.length === 1) void edit(files[0])
+      else setFailure(t('请一次拖入一张 PNG 或 JPEG。', 'Drop one PNG or JPEG at a time.'))
+    }
+    window.addEventListener('paste', paste)
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('paste', paste)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
+    }
+  }, [draft])
   async function finish(revision?: number) {
     if (!draft) return
     await native.historyFinish(draft.id, revision)
@@ -373,7 +298,7 @@ export function Library(props: Props) {
     function key(e: KeyboardEvent) {
       if (
         draft ||
-        page === 'settings' ||
+        !browsing ||
         e.isComposing ||
         (document.querySelector('dialog[open]') && !enlarged) ||
         prompt
@@ -385,6 +310,14 @@ export function Library(props: Props) {
         return
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
+      if (batch) {
+        if (e.key === 'Escape') setBatch(null)
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault()
+          setBatch(visible.map((i) => i.id))
+        }
+        return
+      }
       const item = enlarged ?? pick
       if (!item) return
       if (e.key === ' ' && !e.repeat && (enlarged || !(e.target instanceof HTMLButtonElement))) {
@@ -447,6 +380,9 @@ export function Library(props: Props) {
       <button title={t('另存 PNG', 'Save PNG')} onClick={() => output(item, 'save')}>
         <Download />
       </button>
+      <button title={t('管理标签', 'Manage tags')} onClick={() => setTagging([item])}>
+        <Tags />
+      </button>
       <button title={t('重命名', 'Rename')} onClick={() => setPrompt({ op: 'rename', item })}>
         <SquarePen />
       </button>
@@ -468,7 +404,7 @@ export function Library(props: Props) {
           {clock(item.created).slice(0, 5)}
         </small>
       </div>
-      {star(item)}
+      {!batch && star(item)}
     </div>
   )
   function policyChange(next: Policy) {
@@ -484,7 +420,12 @@ export function Library(props: Props) {
           pin={{ image: draft.image, edit: draft.edit, finish, history: true }}
         />
         <div className="edit-note">
-          {t('编辑副本 · 完成后原图仍保留', 'Editing a copy · The original will be kept')}
+          {draft.imported
+            ? t(
+                '导入图片 · 对勾存入历史，下载按钮另存 PNG',
+                'Imported image · Check to add to history or download as PNG',
+              )
+            : t('编辑副本 · 完成后原图仍保留', 'Editing a copy · The original will be kept')}
         </div>
       </>
     )
@@ -511,11 +452,32 @@ export function Library(props: Props) {
         >
           {props.shortcut}
         </button>
+        <input
+          hidden
+          type="file"
+          accept="image/jpeg,image/png"
+          ref={fileInput}
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) void edit(file)
+          }}
+        />
+        <button
+          className="import-btn"
+          title={t('打开、拖入或粘贴 PNG / JPEG', 'Open, drop or paste a PNG / JPEG')}
+          disabled={!native.available}
+          onClick={() => fileInput.current?.click()}
+        >
+          <ImagePlus size={17} />
+          {t('导入图片', 'Open image')}
+        </button>
         <nav>
           {(
             [
               ['history', History],
               ['favorites', Star],
+              ['pins', Pin],
               ['settings', Settings],
             ] as const
           ).map(([key, Icon]) => (
@@ -526,7 +488,9 @@ export function Library(props: Props) {
             >
               <Icon size={17} />
               {names[key]}
-              {key !== 'settings' && <small>{key === 'history' ? items.length : favorites}</small>}
+              {key !== 'settings' && key !== 'pins' && (
+                <small>{key === 'history' ? items.length : favorites}</small>
+              )}
             </button>
           ))}
         </nav>
@@ -554,7 +518,7 @@ export function Library(props: Props) {
       <section className="library-body">
         <div className="library-head">
           <h1>{names[page]}</h1>
-          {page !== 'settings' && (
+          {browsing && (
             <>
               <label className="finder">
                 <Search size={16} />
@@ -562,13 +526,20 @@ export function Library(props: Props) {
                   ref={search}
                   type="search"
                   value={query}
-                  placeholder={t('搜索标题、日期或尺寸', 'Title, date or size')}
-                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t('搜索截图或标签', 'Search captures')}
+                  title={t('按标题、标签、日期或尺寸搜索', 'Search by title, tag, date or size')}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setBatch(null)
+                  }}
                 />
               </label>
               <select
                 value={kind}
-                onChange={(e) => setKind(e.target.value)}
+                onChange={(e) => {
+                  setKind(e.target.value)
+                  setBatch(null)
+                }}
                 aria-label={t('筛选类型', 'Filter captures')}
               >
                 <option value="">{t('全部类型', 'All types')}</option>
@@ -578,6 +549,15 @@ export function Library(props: Props) {
                   </option>
                 ))}
               </select>
+              <button
+                className="icon-btn multi-select"
+                title={t('批量选择', 'Select multiple')}
+                aria-pressed={!!batch}
+                disabled={!visible.length && !batch}
+                onClick={() => setBatch(batch ? null : [])}
+              >
+                <ListChecks />
+              </button>
               <div className="view-pick">
                 {[LayoutGrid, List].map((Icon, i) => (
                   <button
@@ -612,7 +592,79 @@ export function Library(props: Props) {
             )}
           </div>
         )}
-        {page === 'settings' ? (
+        {browsing && allTags.length > 0 && (
+          <div className="tag-filter">
+            <Tags size={16} />
+            {['', ...allTags].map((label) => (
+              <button
+                aria-pressed={tag === label}
+                key={label}
+                onClick={() => {
+                  setBatch(null)
+                  setTag(label)
+                }}
+              >
+                {label || t('全部标签', 'All tags')}
+              </button>
+            ))}
+          </div>
+        )}
+        {batch && (
+          <div className="batch-bar">
+            <button
+              title={t('全选筛选结果', 'Select filtered results')}
+              onClick={() =>
+                setBatch(visible.length === choices.length ? [] : visible.map((i) => i.id))
+              }
+            >
+              {visible.length > 0 && visible.length === choices.length ? (
+                <CheckSquare />
+              ) : (
+                <Square />
+              )}
+              {t('已选', 'Selected')} {choices.length} / {visible.length}
+            </button>
+            <span />
+            <button
+              title={t('收藏所选', 'Favorite selected')}
+              disabled={!ordinary.length || working}
+              onClick={() =>
+                update({ op: 'batch', ids: choices.map((i) => i.id), action: { type: 'star' } })
+              }
+            >
+              <Star />
+            </button>
+            <button
+              title={t('管理标签', 'Manage tags')}
+              disabled={!choices.length || working}
+              onClick={() => setTagging(choices)}
+            >
+              <Tags />
+            </button>
+            <button
+              title={t('批量导出 PNG', 'Export selected PNGs')}
+              disabled={!choices.length || working}
+              onClick={exportBatch}
+            >
+              <Download />
+            </button>
+            <button
+              title={t('删除所选普通记录', 'Delete non-favorites')}
+              disabled={!ordinary.length || working}
+              onClick={() =>
+                setPrompt({ op: 'bulk', ids: ordinary.map((i) => i.id), count: ordinary.length })
+              }
+            >
+              <Trash2 />
+            </button>
+            <button title={t('退出多选', 'Exit selection')} onClick={() => setBatch(null)}>
+              <X />
+            </button>
+          </div>
+        )}
+        {page === 'pins' ? (
+          <PinPanel />
+        ) : page === 'settings' ? (
           <div className="settings-scroll">
             <h2>{t('截图', 'Capture')}</h2>
             <div className="setting-box">
@@ -681,12 +733,12 @@ export function Library(props: Props) {
         ) : !visible.length ? (
           <div className="library-empty">
             <div className="empty-art">
-              {page === 'favorites' ? <Star /> : query || kind ? <Search /> : <Images />}
+              {page === 'favorites' ? <Star /> : query || kind || tag ? <Search /> : <Images />}
             </div>
             <h2>
               {!loaded && native.available
                 ? t('读取中…', 'Loading…')
-                : query || kind
+                : query || kind || tag
                   ? t('没有匹配的截图', 'No matches')
                   : page === 'favorites'
                     ? t('还没有收藏', 'No favorites yet')
@@ -695,7 +747,7 @@ export function Library(props: Props) {
                       : t('历史记录已暂停', 'History paused')}
             </h2>
             <p>
-              {query || kind
+              {query || kind || tag
                 ? t('试试其他关键词或清除筛选。', 'Try another keyword or clear filters.')
                 : page === 'favorites'
                   ? t('点击截图旁的星标，即可在这里找到它。', 'Star a capture to find it here.')
@@ -706,9 +758,10 @@ export function Library(props: Props) {
                       )
                     : t('在偏好设置中重新开启自动记录。', 'Resume recording in Preferences.')}
             </p>
-            {query || kind ? (
+            {query || kind || tag ? (
               <button
                 onClick={() => {
+                  setTag('')
                   setKind('')
                   setQuery('')
                 }}
@@ -747,17 +800,38 @@ export function Library(props: Props) {
                         key={item.id}
                         id={'entry-' + item.id}
                         tabIndex={0}
-                        className={item.id === (list ? pick?.id : selected) ? 'chosen' : ''}
+                        className={
+                          (batch ? checked.has(item.id) : item.id === (list ? pick?.id : selected))
+                            ? 'chosen'
+                            : ''
+                        }
                         onFocus={() => setSelected(item.id)}
-                        onClick={() => setSelected(item.id)}
-                        onDoubleClick={() => edit(item)}
+                        onClick={() => (batch ? toggleItem(item.id) : setSelected(item.id))}
+                        onDoubleClick={() => !batch && edit(item)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && e.target === e.currentTarget) setPreview(item.id)
+                          if (batch && ['Enter', ' '].includes(e.key)) {
+                            e.preventDefault()
+                            toggleItem(item.id)
+                          } else if (e.key === 'Enter' && e.target === e.currentTarget)
+                            setPreview(item.id)
                         }}
                       >
                         <Picture item={item} />
-                        {!list && actions(item)}
+                        {batch ? (
+                          <span className="check-marker">
+                            {checked.has(item.id) ? <CheckSquare /> : <Square />}
+                          </span>
+                        ) : (
+                          !list && actions(item)
+                        )}
                         {details(item)}
+                        {!list && !!item.tags?.length && (
+                          <div className="entry-tags">
+                            {item.tags.map((tag) => (
+                              <span key={tag}>{tag}</span>
+                            ))}
+                          </div>
+                        )}
                       </article>
                     ))}
                   </div>
@@ -768,12 +842,23 @@ export function Library(props: Props) {
               <div className="list-detail">
                 <Picture key={pick.id} item={pick} full />
                 {details(pick)}
-                {actions(pick)}
+                {!batch && actions(pick)}
+                <div className="entry-tags">
+                  {pick.tags?.map((tag) => (
+                    <span key={tag}>{tag}</span>
+                  ))}
+                </div>
               </div>
             )}
           </div>
         )}
       </section>
+      {dragging && (
+        <div className="drop-hint">
+          <ImagePlus />
+          {t('松开以编辑图片', 'Drop to edit')}
+        </div>
+      )}
       {props.children}
       {enlarged && (
         <Modal large close={() => setPreview(undefined)}>
@@ -788,6 +873,17 @@ export function Library(props: Props) {
           {message && <small role="status">{message}</small>}
           {failure && <small role="alert">{failure}</small>}
         </Modal>
+      )}
+      {tagging && (
+        <TagDialog
+          items={tagging}
+          all={allTags}
+          close={() => setTagging(undefined)}
+          apply={(action) => {
+            setTagging(undefined)
+            void update({ op: 'batch', ids: tagging.map((e) => e.id), action })
+          }}
+        />
       )}
       {prompt && (
         <Confirm

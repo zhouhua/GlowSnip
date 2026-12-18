@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "glowsnip"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -1549,6 +1549,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

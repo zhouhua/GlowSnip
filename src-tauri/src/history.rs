@@ -1,6 +1,7 @@
 //! Local capture history. A committed index references only complete, encrypted
 //! pairs. No caller supplies a path or receives the desktop capture.
 use super::*;
+pub mod files;
 use crate::pin_store::{now, remove, write};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, sync::MutexGuard};
@@ -40,6 +41,8 @@ pub struct Entry {
     bytes: u64,
     favorite: bool,
     title: String,
+    #[serde(default)]
+    tags: Vec<String>,
     kind: Kind,
 }
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
@@ -48,6 +51,7 @@ pub enum Kind {
     Copy,
     Save,
     Edit,
+    Import,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -81,7 +85,7 @@ impl Catalog {
 pub struct Library {
     root: PathBuf,
     catalog: Catalog,
-    draft: Option<(u64, Session)>,
+    draft: Option<(Option<u64>, Session)>,
 }
 impl Library {
     fn open(root: PathBuf) -> Result<Self> {
@@ -130,7 +134,7 @@ impl Library {
         if self
             .draft
             .as_ref()
-            .is_some_and(|(id, _)| !live.contains(id))
+            .is_some_and(|(id, _)| id.is_some_and(|key| !live.contains(&key)))
         {
             self.draft = None
         }
@@ -150,7 +154,7 @@ impl Library {
         Ok(())
     }
     fn insert(&mut self, doc: &Session, kind: Kind, time: u64) -> Result<()> {
-        if !self.catalog.policy.enabled && !matches!(kind, Kind::Edit) {
+        if !self.catalog.policy.enabled && !matches!(kind, Kind::Edit | Kind::Import) {
             return Ok(());
         }
         let mut id = time * 1000;
@@ -183,6 +187,7 @@ impl Library {
             kind,
             favorite: false,
             title: String::new(),
+            tags: vec![],
         });
         next.prune(time);
         if next.get(id).is_err() {
@@ -219,6 +224,8 @@ impl Library {
     fn update(&mut self, action: Change) -> Result<Catalog> {
         let mut next = self.catalog.clone();
         match action {
+            Change::Batch { ids, action } => files::batch(&mut next, &ids, action)?,
+
             Change::List => {
                 self.prune(now())?;
                 return Ok(self.catalog.clone());
@@ -331,6 +338,7 @@ pub fn cleanup(app: &AppHandle) {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Change {
+    Batch { ids: Vec<u64>, action: files::Batch },
     List,
     Clear,
     Settings { policy: Policy },
@@ -408,7 +416,7 @@ pub async fn history_begin(window: WebviewWindow, id: u64) -> Result<Draft> {
         let token = app.state::<Desktop>().next.fetch_add(1, Ordering::Relaxed) + 1;
         let doc = lib.load(id, token)?;
         let edit = doc.edit.clone();
-        lib.draft = Some((id, doc));
+        lib.draft = Some((Some(id), doc));
         Ok(Draft { id: token, edit })
     })
 }
@@ -431,14 +439,22 @@ pub async fn history_finish(window: WebviewWindow, id: u64, revision: Option<u64
         if revision.is_none() && lib.draft.is_none() {
             return Ok(());
         }
-        let (_, doc) = lib
+        let (origin, doc) = lib
             .draft
             .as_ref()
             .filter(|(_, d)| d.id == id)
             .ok_or("stale")?;
         if let Some(rev) = revision {
             let safe = pin::snapshot(doc, rev)?;
-            lib.insert(&safe, Kind::Edit, now())?;
+            lib.insert(
+                &safe,
+                if origin.is_none() {
+                    Kind::Import
+                } else {
+                    Kind::Edit
+                },
+                now(),
+            )?;
         }
         lib.draft = None;
         Ok(())
@@ -465,6 +481,7 @@ pub fn fixture_check(app: &AppHandle) -> Result<()> {
         };
         let doc = lib.load(item.id, 88)?;
         if !item.favorite
+            || item.tags != ["QA"]
             || !doc.edit.marks.is_empty()
             || doc.image.get_pixel(270, 130).0 != [26, 29, 44, 255]
         {
@@ -536,6 +553,7 @@ mod tests {
             width: 1,
             height: 1,
             title: String::new(),
+            tags: vec![],
             bytes: mb * MB,
             kind: Kind::Save,
             favorite,
@@ -606,7 +624,7 @@ mod tests {
         }
         let id = lib.catalog.items[0].id;
         let stale = lib.catalog.items[1].id;
-        lib.draft = Some((stale, lib.load(stale, 44).unwrap()));
+        lib.draft = Some((Some(stale), lib.load(stale, 44).unwrap()));
         lib.update(Change::Favorite { id, value: true }).unwrap();
         lib.update(Change::Clear).unwrap();
         assert!(lib.draft.is_none());

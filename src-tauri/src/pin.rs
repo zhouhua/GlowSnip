@@ -2,6 +2,7 @@ use super::*;
 use crate::pin_store::{now, Archive, Layout, Preferences};
 use std::sync::OnceLock;
 mod manage;
+pub mod panel;
 #[cfg(feature = "smoke-test")]
 pub use manage::fixture_install;
 pub use manage::{install, menu_event, restore_open};
@@ -257,7 +258,9 @@ fn display(child: &WebviewWindow, id: u64, pins: &Pins) -> Result<()> {
     pins.access(child.label(), id, |p| {
         p.visible = true;
         Ok(())
-    })
+    })?;
+    let _ = child.emit_to("main", "pins-changed", ());
+    Ok(())
 }
 async fn present(
     app: &AppHandle,
@@ -380,6 +383,27 @@ pub enum Command {
 }
 #[tauri::command]
 pub async fn pin_action(
+    window: WebviewWindow,
+    id: u64,
+    command: Command,
+    pins: State<'_, Pins>,
+) -> Result<Info> {
+    let notify = !matches!(
+        command,
+        Command::Info
+            | Command::Ready
+            | Command::Drag { .. }
+            | Command::Zoom { .. }
+            | Command::Alpha { .. }
+    );
+    let app = window.app_handle().clone();
+    let result = run_command(window, id, command, pins).await;
+    if notify && result.is_ok() {
+        let _ = app.emit_to("main", "pins-changed", ());
+    }
+    result
+}
+async fn run_command(
     window: WebviewWindow,
     id: u64,
     command: Command,

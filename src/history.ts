@@ -15,6 +15,7 @@ export function groups(
   query: string,
   kind: string,
   fallback: string,
+  tag = '',
 ) {
   const result = new Map<string, HistoryEntry[]>()
   const needle = query
@@ -23,9 +24,11 @@ export function groups(
     .replace(/(\d)\s*[×x]\s*(?=\d)/g, '$1x')
   for (const item of entries) {
     if ((favorites && !item.favorite) || (kind && kind !== item.kind)) continue
+    if (tag && !item.tags?.includes(tag)) continue
     const date = dayKey(item.created)
     const text = [
       item.title || fallback + ' ' + clock(item.created),
+      ...(item.tags ?? []),
       date,
       clock(item.created),
       item.width + 'x' + item.height,
