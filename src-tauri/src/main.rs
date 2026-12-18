@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod annotation;
+mod color;
 mod history;
 mod pin;
 mod pin_store;
@@ -75,7 +76,11 @@ fn show_home(app: &AppHandle) {
     }
 }
 
+#[cfg(feature = "smoke-test")]
 fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
+    launch(app, source, glow, false)
+}
+fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<()> {
     let state = app.state::<Desktop>();
     let captures = match source {
         Source::Screen => platform::capture()?,
@@ -122,7 +127,7 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
         *slot = Some(group);
     }
     for id in ids {
-        if let Err(e) = create_overlay(app, id) {
+        if let Err(e) = create_overlay(app, id, picker) {
             if let Some(peers) = state.release(first, false) {
                 screens::close(app, peers)
             }
@@ -141,12 +146,12 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
     Ok(())
 }
 
-fn create_overlay(app: &AppHandle, id: u64) -> Result<()> {
+fn create_overlay(app: &AppHandle, id: u64, picker: bool) -> Result<()> {
     let label = format!("capture-{id}");
     let builder = WebviewWindowBuilder::new(
         app,
         label.clone(),
-        WebviewUrl::App(format!("index.html?capture={id}").into()),
+        WebviewUrl::App(format!("index.html?capture={id}&picker={picker}").into()),
     )
     .title("GlowSnip")
     .visible(false)
@@ -195,7 +200,7 @@ fn create_overlay(app: &AppHandle, id: u64) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-async fn begin(window: WebviewWindow, glow: bool) -> Result<()> {
+async fn begin(window: WebviewWindow, glow: bool, picker: Option<bool>) -> Result<()> {
     home(&window)?;
     let app = window.app_handle().clone();
     let source = Source::Screen;
@@ -220,7 +225,7 @@ async fn begin(window: WebviewWindow, glow: bool) -> Result<()> {
         let result = if cfg!(feature = "smoke-test") {
             Err("permission")
         } else {
-            open_session(&app, source, glow)
+            launch(&app, source, glow, picker.unwrap_or_default())
         };
         // The permission guide follows System Settings only while it has focus.
         // Don't bring the launcher to the front on the way there.
@@ -510,6 +515,8 @@ fn main() {
             pin::pin_pixels,
             pin::pin_action,
             begin,
+            color::pick,
+            color::palette,
             screens::activate_screen,
             metadata,
             pixels,
@@ -534,6 +541,8 @@ fn main() {
             let item = |id: &str, zh: &str, en: &str| {
                 MenuItem::with_id(app, id, if cn { zh } else { en }, true, None::<&str>)
             };
+            let picker = item("picker", "取色", "Color picker")?;
+            let delay = item("delay", "延时截图…", "Delayed capture…")?;
             let capture = item("capture", "截图", "Capture")?;
             let open = item("open", "打开 GlowSnip", "Open GlowSnip")?;
             let quit = item("quit", "退出", "Quit")?;
@@ -576,13 +585,20 @@ fn main() {
                 true,
                 &[&reopen, &reset, &sep, &auto, &snap, &recent, &clear],
             )?;
-            let menu = Menu::with_items(app, &[&open, &capture, &pins, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &capture, &picker, &delay, &pins, &quit])?;
             tauri::tray::TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .show_menu_on_right_click(true)
                 .on_menu_event(|app, e| match e.id().as_ref() {
+                    "picker" => {
+                        let _ = app.emit_to("main", "picker", ());
+                    }
+                    "delay" => {
+                        show_home(app);
+                        let _ = app.emit_to("main", "delay", ());
+                    }
                     "capture" => {
                         let _ = app.emit_to("main", "capture", ());
                     }

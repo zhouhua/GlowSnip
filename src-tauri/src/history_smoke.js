@@ -1,16 +1,32 @@
 let step = 0
 ;(async () => {
   const q = (s) => document.querySelector(s)
-  const wait = async (predicate) => {
+  // Hidden WebKit windows throttle polling. Observe the actual UI transition.
+  const wait = (predicate) => new Promise((resolve, reject) => {
     step++
-    for (let i = 0; i < 100; i++) {
-      if (predicate()) return
-      await new Promise((r) => setTimeout(r, 25))
+    const observer = new MutationObserver(check)
+    const timer = setTimeout(() => {
+      observer.disconnect()
+      reject(Error())
+    }, 2500)
+    function check() {
+      if (!predicate()) return
+      observer.disconnect()
+      clearTimeout(timer)
+      resolve()
     }
-    throw Error()
-  }
+    observer.observe(document.body, {
+      childList: true, attributes: true, subtree: true, characterData: true,
+    })
+    check()
+  })
   const cards = () => [...document.querySelectorAll('.cards article')]
   await wait(() => cards().length === 6)
+  q('aside .quick-tools button:last-child').click()
+  await wait(() => q('.color-row')?.textContent.includes('#D5E4FF'))
+  q('.color-row button:nth-child(2)').click()
+  await wait(() => q('.color-row')?.children.length === 2)
+  q('.capture-options').close()
   const masked = cards()[3]
   masked.querySelector('.star-entry').click()
   await wait(() => masked.querySelector('[aria-pressed=true]'))
@@ -66,6 +82,8 @@ let step = 0
     ['drop', 'dataTransfer'],
     ['paste', 'clipboardData'],
   ]) {
+    // Allow React to reinstall the drop and paste listeners after leaving the editor.
+    await new Promise((resolve) => setTimeout(resolve, 25))
     const e = new Event(eventName, { bubbles: true, cancelable: true })
     Object.defineProperty(e, property, { value: transfer })
     window.dispatchEvent(e)

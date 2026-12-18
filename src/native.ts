@@ -87,7 +87,7 @@ export type HistoryEntry = {
   tags?: string[]
 }
 export type Policy = { enabled: boolean; days: number; mb: number }
-export type Catalog = { policy: Policy; items: HistoryEntry[] }
+export type Catalog = { colors?: [number, boolean][]; policy: Policy; items: HistoryEntry[] }
 export type PinCard = {
   key: number
   id: number | null
@@ -144,14 +144,23 @@ export const native = {
   pinAction: (id: number, command: PinCommand) => invoke<PinInfo>('pin_action', { id, command }),
   pinPixels: (id: number) => invoke<ArrayBuffer>('pin_pixels', { id }),
   available: isTauri(),
-  start: (glow: boolean) => invoke<void>('begin', { glow }),
+  start: (glow: boolean, picker = false) => invoke<void>('begin', { glow, picker }),
+  onDelay: (fn: () => void) => listen('delay', fn),
+  pick: (id: number, x: number, y: number, mode: number) =>
+    invoke<void>('pick', { id, x, y, mode }),
+  palette: (c: number, mode: number, action: string) =>
+    invoke<void>('palette', { c, mode, action }),
   screenRecording: {
     status: () => invoke<PermissionStatus>('permission_status'),
     openSettings: () => invoke<PermissionStatus>('guide_permission'),
   } satisfies PermissionAdapter,
   hotkey: (key: string) => invoke<void>('hotkey', { key }),
-  listen: (start: () => void, fail: (e: string) => void) =>
-    Promise.all([listen('capture', start), listen<string>('failure', (e) => fail(e.payload))]),
+  listen: (start: () => void, pick: () => void, fail: (e: string) => void) =>
+    Promise.all([
+      listen('capture', start),
+      listen('picker', pick),
+      listen<string>('failure', (e) => fail(e.payload)),
+    ]),
   loadFailed: (id: number) => invoke<void>('load_failed', { id }),
   meta: (id: number) => invoke<Meta>('metadata', { id }),
   pixels: (id: number) => invoke<ArrayBuffer>('pixels', { id }),

@@ -56,6 +56,8 @@ pub enum Kind {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Catalog {
+    #[serde(default)]
+    colors: Vec<(u32, bool)>,
     policy: Policy,
     items: Vec<Entry>,
 }
@@ -480,7 +482,8 @@ pub fn fixture_check(app: &AppHandle) -> Result<()> {
             return Err("invalid");
         };
         let doc = lib.load(item.id, 88)?;
-        if !item.favorite
+        if Library::open(lib.root.clone())?.catalog.colors != [(0xd5e4ff, true)]
+            || !item.favorite
             || item.tags != ["QA"]
             || !doc.edit.marks.is_empty()
             || doc.image.get_pixel(270, 130).0 != [26, 29, 44, 255]
@@ -489,6 +492,45 @@ pub fn fixture_check(app: &AppHandle) -> Result<()> {
         }
         fs::remove_dir_all(&lib.root).map_err(|_| "storage")
     })
+}
+
+pub fn color_change(app: &AppHandle, c: u32, action: &str) -> Result<()> {
+    with(app, |lib| {
+        let mut next = lib.catalog.clone();
+        let colors = &mut next.colors;
+        let index = colors.iter().position(|v| v.0 == c);
+        match action {
+            "pick" => {
+                let fav = index.map(|i| colors.remove(i).1).unwrap_or(false);
+                if !next.policy.enabled && !fav {
+                    return Ok(());
+                }
+                colors.insert(0, (c, fav));
+            }
+            "star" => {
+                let i = index.ok_or("stale")?;
+                colors[i].1 = !colors[i].1
+            }
+            "remove" => {
+                colors.remove(index.ok_or("stale")?);
+            }
+            "copy" => return index.map(|_| ()).ok_or("stale"),
+            _ => return Err("invalid"),
+        }
+        let mut count = 0;
+        colors.retain(|(_, star)| {
+            if *star {
+                return true;
+            }
+            count += 1;
+            count <= 24
+        });
+        lib.publish(next)
+    })?;
+    if action != "copy" {
+        let _ = app.emit_to("main", "history-changed", ());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -562,6 +604,7 @@ mod tests {
     #[test]
     fn quota_is_oldest_first_and_favorites_are_exempt_from_both_limits() {
         let mut c = Catalog {
+            colors: vec![],
             policy: Policy::default(),
             items: vec![
                 item(1, DAY, 1, false),

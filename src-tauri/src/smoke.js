@@ -27,7 +27,8 @@ let checkpoint = 0
   const stage = document.querySelector('.stage')
   const frame = document.querySelector('.pixels').getBoundingClientRect()
   if (frame.width !== 800 || frame.height !== 600) throw Error('Expected a 2x calibration image')
-  const reverse = location.search.endsWith('=2')
+  const sessionId = new URLSearchParams(location.search).get('capture')
+  const reverse = sessionId === '2'
   const points = [
     [200, 160],
     [600, 360],
@@ -50,11 +51,11 @@ let checkpoint = 0
       }),
     )
   }
-  if (location.search.endsWith('=9')) {
+  if (sessionId === '9') {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     return
   }
-  if (location.search.endsWith('=8')) {
+  if (sessionId === '8') {
     // These are logical positions in the 800x600 viewport, irrespective of the
     // backing resolution. Release past the right edge without waiting for IPC.
     if (document.querySelector('.pixels').width !== 800) throw Error('Wrong secondary frame')
@@ -66,6 +67,14 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
+  if (sessionId === '1') {
+    pointer('pointermove', [200, 160])
+    await waitFor(() => document.querySelector('.lens')?.textContent.includes('#D5E4FF'))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+    await waitFor(() => document.querySelector('.lens')?.textContent.includes('rgb(213, 228, 255)'))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }))
+    await waitFor(() => document.querySelector('.capture-hint')?.textContent.includes('200, 160'))
+  }
   // Do not leave a synthetic button down across a window reposition or blur.
   pointer('pointerdown', points[0])
   pointer('pointermove', points[1])
@@ -75,7 +84,7 @@ let checkpoint = 0
       document.querySelector('.complete') &&
       document.querySelector(reverse ? '.spot.plain' : '.spot.glow'),
   )
-  if (location.search.endsWith('=1') || reverse) {
+  if (sessionId === '1' || reverse) {
     document.querySelector('.complete').click()
     return
   }
@@ -101,7 +110,7 @@ let checkpoint = 0
   }
   const wait = () => new Promise((resolve) => setTimeout(resolve, 55))
   const tool = (kind) => document.querySelector('[data-tool="' + kind + '"]').click()
-  if (location.search.endsWith('=3')) {
+  if (sessionId === '3') {
     const ctx = document.querySelector('.pixels').getContext('2d')
     const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(',')
     const draw = async (start, end, count) => {
@@ -142,7 +151,7 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
-  if (location.search.endsWith('=4')) {
+  if (sessionId === '4') {
     const text = () => document.querySelector('textarea.text-input')
     const type = async (value) => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(
@@ -189,7 +198,7 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
-  if (location.search.endsWith('=5')) {
+  if (sessionId === '5') {
     const choose = async (selector) => {
       document.querySelector(selector).click()
       await waitFor(() => document.querySelector(selector + '[aria-pressed=true]'))
@@ -232,7 +241,7 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
-  if (location.search.endsWith('=6')) {
+  if (sessionId === '6') {
     tool('mosaic')
     await waitFor(() => document.querySelector('[data-mask=cover]'))
     document.querySelector('[data-mask=cover]').click()

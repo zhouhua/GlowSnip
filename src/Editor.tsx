@@ -1,3 +1,4 @@
+import { colorText } from './colors'
 import {
   useEffect,
   useLayoutEffect,
@@ -70,10 +71,12 @@ const tools = [
   ['mosaic', Grid2X2, t('马赛克、模糊和实色遮挡', 'Mosaic, blur and solid cover')],
 ] as const
 function Magnifier({
+  mode,
   cursor,
   point,
   base,
 }: {
+  mode: number
   cursor: Point
   point: Point
   base: HTMLCanvasElement
@@ -95,7 +98,8 @@ function Magnifier({
     <div
       className="lens"
       style={{
-        left: a + 164 < innerWidth ? a + 18 : a - 156,
+        left: a + 225 < innerWidth ? a + 18 : a - 208,
+        width: mode ? 190 : 136,
         top: b + 198 < innerHeight ? b + 18 : b - 193,
       }}
     >
@@ -103,7 +107,7 @@ function Magnifier({
       <div className="mesh" />
       <div>
         <span style={{ background: color }} />
-        {color}
+        {color && colorText(parseInt(color.slice(1), 16), mode)}
       </div>
       <div>
         X {x}　Y {y}
@@ -124,6 +128,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     pin?.edit ?? { region: null, marks: [], revision: 0, redo: false },
   )
   const [size, setSize] = useState([innerWidth, innerHeight])
+  const picker = !pin && new URLSearchParams(location.search).get('picker') === 'true'
+  const [colorMode, setMode] = useState(0),
+    [fine, setFine] = useState<Point>(),
+    [picked, setPicked] = useState('')
   const [cursor, setCursor] = useState<Point>()
   const [hover, setHover] = useState<Region>()
   const [draft, setDraft] = useState<Region>()
@@ -430,8 +438,35 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   function candidates(p: Point) {
     return [...meta!.windows.filter((r) => contains(r, p)), full(meta!)]
   }
+
+  function pixel(x: number, y: number): Point {
+    return [
+      clamp(Math.floor((x - view.x) * sx), 0, meta!.width - 1),
+      clamp(Math.floor((y - view.y) * sy), 0, meta!.height - 1),
+    ]
+  }
+  async function copyPixel(p: Point, exit: boolean) {
+    if (locked.current || pin || data.revision || data.region || !meta) return
+    locked.current = true
+    setError('')
+    try {
+      if (picker && meta.multi && !(await claimScreen())) return
+      await native.pick(id, ...p, colorMode)
+      if (exit) await native.cancel(id)
+      else setPicked(t('已复制', 'Copied') + ' · ' + p.join(', '))
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      locked.current = false
+    }
+  }
   function start(e: ReactPointer<HTMLDivElement>) {
     if (e.button !== 0 || !meta || locked.current || active.current) return
+    if (picker) {
+      const stationary = cursor && cursor[0] === e.clientX && cursor[1] === e.clientY
+      void copyPixel(stationary && fine ? fine : pixel(e.clientX, e.clientY), !e.shiftKey)
+      return
+    }
     if (writing) {
       e.preventDefault()
       void finishText()
@@ -491,7 +526,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     }
     const here = contains(view, [e.clientX, e.clientY])
     setCursor(here ? [e.clientX, e.clientY] : undefined)
-    setHover(here ? candidates(project(e.clientX, e.clientY))[0] : undefined)
+    setFine(undefined)
+    setHover(!picker && here ? candidates(project(e.clientX, e.clientY))[0] : undefined)
   }
 
   function abortDrag() {
@@ -619,6 +655,33 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         return
       }
       if (drag || locked.current) return
+      if (!pin && !data.region && !cmd && !e.altKey && point && (k === 'tab' || k === 'c')) {
+        e.preventDefault()
+        if (!e.repeat) {
+          if (k === 'tab') setMode((colorMode + 1) % 4)
+          else void copyPixel(point, false)
+        }
+        return
+      }
+      if (picker) {
+        e.preventDefault()
+        if (!point) return
+        if (k === 'enter' && !e.repeat) void copyPixel(point, !e.shiftKey)
+        if (k.startsWith('arrow'))
+          setFine([
+            clamp(
+              point[0] + Number(k === 'arrowright') - Number(k === 'arrowleft'),
+              0,
+              meta.width - 1,
+            ),
+            clamp(
+              point[1] + Number(k === 'arrowdown') - Number(k === 'arrowup'),
+              0,
+              meta.height - 1,
+            ),
+          ])
+        return
+      }
       if (pin && cmd && k === 'c') {
         e.preventDefault()
         if (pin.history && !e.repeat) void output(false, false, true)
@@ -661,7 +724,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   })
-  const point = cursor && meta ? project(...cursor) : undefined
+  const point = cursor && meta ? (fine ?? pixel(...cursor)) : undefined
   // At a crop edge the lens could otherwise reveal the portion of a mask outside the crop.
   const lensTouchesMask =
     point &&
@@ -818,7 +881,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         !lensTouchesMask &&
         (!data.region || drag?.side) && (
           <Magnifier
-            cursor={cursor}
+            mode={colorMode}
+            cursor={fine ? [view.x + fine[0] / sx, view.y + fine[1] / sy] : cursor}
             point={[Math.min(point[0], meta.width - 1), Math.min(point[1], meta.height - 1)]}
             base={canvas.current}
           />
@@ -826,15 +890,25 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       {meta && !data.region && !drag && (
         <div className="hint capture-hint">
           <span>
-            {meta.multi
-              ? t('移到任一屏 · 单击选窗或拖动框选', 'Click a window or drag on any display')
-              : meta.source === 'screen'
-                ? t('单击选窗 · 拖动框选', 'Click a window · Drag to select')
-                : t('练习模式 · 拖动框选', 'Practice · Drag to select')}
+            {picker
+              ? t(
+                  '单击确认 · 方向键微调 · Shift+单击连续取色',
+                  'Click to finish · Arrows to adjust · Shift+click to keep picking',
+                )
+              : meta.multi
+                ? t('移到任一屏 · 单击选窗或拖动框选', 'Click a window or drag on any display')
+                : meta.source === 'screen'
+                  ? t('单击选窗 · 拖动框选', 'Click a window · Drag to select')
+                  : t('练习模式 · 拖动框选', 'Practice · Drag to select')}
           </span>
           <span>
-            {mod}+A {meta.multi ? t('全选当前屏', 'This display') : t('全选', 'All')}
+            {picked} C {t('复制颜色', 'Copy color')} · Tab {t('格式', 'Format')}
           </span>
+          {!picker && (
+            <span>
+              {mod}+A {meta.multi ? t('全选当前屏', 'This display') : t('全选', 'All')}
+            </span>
+          )}
           <span>Esc {t('退出', 'Exit')}</span>
         </div>
       )}

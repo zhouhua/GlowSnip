@@ -1,3 +1,4 @@
+import { CaptureActions } from './CaptureActions'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   History,
@@ -49,6 +50,7 @@ import { Editor } from './Editor'
 import './library.css'
 
 type Props = {
+  pick: () => void
   start: () => void
   busy: boolean
   shortcut: ReactNode
@@ -452,6 +454,12 @@ export function Library(props: Props) {
         >
           {props.shortcut}
         </button>
+        <CaptureActions
+          colors={catalog.colors}
+          busy={props.busy}
+          start={props.start}
+          pick={props.pick}
+        />
         <input
           hidden
           type="file"

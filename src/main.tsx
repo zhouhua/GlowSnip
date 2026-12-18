@@ -39,14 +39,14 @@ function Home() {
   const [keyError, setKeyError] = useState('')
   const running = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
-  async function start() {
+  async function start(picker = false) {
     if (running.current || !native.available || document.querySelector('dialog[open],.editor'))
       return
     running.current = true
     setBusy(true)
     setFailure(null)
     try {
-      await native.start(localStorage.glow !== 'off')
+      await native.start(localStorage.glow !== 'off', picker)
     } catch (e) {
       if (e === 'permission' && mac) {
         await permission.open()
@@ -75,6 +75,7 @@ function Home() {
     if (!native.available) return
     const sub = native.listen(
       () => void start(),
+      () => void start(true),
       (e) => setFailure(e),
     )
     sub.then(() => register(key)).catch((e) => setFailure(e))
@@ -99,7 +100,8 @@ function Home() {
   }
   return (
     <Library
-      start={start}
+      start={() => void start()}
+      pick={() => void start(true)}
       busy={busy}
       shortcut={<Keys value={key} />}
       openRecorder={openRecorder}

@@ -765,3 +765,55 @@
     color: #b7b9ff;
   }
 }
+.library aside {
+  overflow-y: auto;
+}
+.quick-tools,
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.quick-tools button,
+.color-row button,
+.capture-options header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+}
+.quick-tools button,
+.color-row button:first-child {
+  flex: 1;
+  background: var(--sidebar);
+  border: 1px solid var(--line);
+}
+.quick-tools button:hover,
+.quick-tools button[aria-pressed='true'],
+.color-row button:hover {
+  background: #748fff33;
+}
+.quick-tools svg,
+.capture-options svg {
+  width: 17px;
+  height: 17px;
+}
+.color-row i {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+}
+.capture-options {
+  max-height: 75vh;
+  overflow: auto;
+}
+.capture-options footer {
+  align-items: center;
+  justify-content: space-between;
+}
