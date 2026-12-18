@@ -62,10 +62,7 @@ label:focus-within {
   flex-direction: column;
 }
 .home header,
-.actions,
-.combo,
-.bottom,
-.home label {
+.actions {
   display: flex;
   align-items: center;
 }
@@ -156,40 +153,153 @@ label:focus-within {
 .complete:enabled:hover {
   background: #4f46e5;
 }
-.bottom {
-  gap: 6px;
-  color: var(--sub);
-  font-size: 13px;
+.prefs,
+.pref,
+.keys,
+dialog footer,
+.suggestions,
+.recorder {
+  display: flex;
+  align-items: center;
+}
+.prefs {
+  gap: 22px;
+  padding: 13px 0 9px;
   border-top: 1px solid var(--line);
-  padding-top: 16px;
 }
-.combo {
-  gap: 7px;
-  margin-right: auto;
-}
-.combo svg {
-  color: #14a384;
-}
-.home label {
-  position: relative;
-  background: var(--hover);
+.pref {
+  flex: 1;
+  gap: 9px;
   color: var(--ink);
-  padding: 6px 8px 6px 12px;
-  border-radius: 6px;
-  gap: 11px;
-  font-weight: 500;
+  min-width: 0;
 }
-.home select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
+.pref + .pref {
+  padding-left: 22px;
+  border-left: 1px solid var(--line);
+}
+.pref > svg {
+  color: var(--sub);
+}
+.pref small {
+  font-size: 12px;
+  color: var(--sub);
+}
+.pref .ok {
+  color: #13886a;
+}
+.pref button {
+  margin-left: auto;
+}
+.guide {
+  background: var(--active);
+  color: #5144ce;
+  font-weight: 550;
+  font-size: 13px;
+}
+.edit-key {
+  color: var(--sub);
+}
+.keys {
+  gap: 4px;
+}
+kbd {
+  font:
+    500 13px ui-monospace,
+    monospace;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px var(--line);
+  line-height: 22px;
+  min-width: 25px;
+  padding: 0 5px;
+  border-radius: 5px;
+  color: var(--ink);
+  text-align: center;
 }
 .message {
-  min-height: 39px;
-  color: #c54e35;
+  min-height: 37px;
+  color: var(--sub);
   font-size: 12px;
-  padding-top: 4px;
+  padding-top: 3px;
+}
+.message.failure,
+dialog [role='alert'] {
+  color: #bc4a28;
+}
+dialog {
+  width: 420px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 22px 24px;
+  border-radius: 16px;
+  box-shadow: var(--lift);
+}
+dialog::backdrop {
+  background: #10152a55;
+  backdrop-filter: blur(4px);
+}
+.home dialog header {
+  height: auto;
+  justify-content: space-between;
+}
+dialog h2 {
+  margin: 0;
+  font-size: 19px;
+}
+dialog p {
+  margin: 5px 0 16px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.recorder {
+  height: 82px;
+  justify-content: center;
+  background: var(--active);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+}
+.recorder kbd {
+  font-size: 17px;
+  padding: 5px 9px;
+  min-width: 37px;
+  background: var(--paper);
+}
+.suggestions {
+  margin-top: 10px;
+  gap: 4px;
+}
+.suggestions button {
+  padding: 0 6px;
+}
+dialog [role='alert'] {
+  min-height: 38px;
+  padding: 8px 0;
+  font-size: 12px;
+}
+dialog footer {
+  gap: 5px;
+}
+dialog footer button:first-child {
+  margin-right: auto;
+  color: var(--sub);
+}
+dialog .primary {
+  background: var(--accent);
+  color: white;
+  padding: 0 20px;
+}
+@media (prefers-color-scheme: dark) {
+  .pref .ok {
+    color: #62d4ab;
+  }
+  .guide {
+    color: #c8caff;
+  }
+  .message.failure,
+  dialog [role='alert'] {
+    color: #ff9583;
+  }
 }
 @property --orbit {
   syntax: '<angle>';
@@ -489,9 +599,7 @@ label:focus-within {
     color: #f7f7ff;
     background: #252528;
   }
-  .message {
-    color: #ff9583;
-  }
+
   .toolbar button[aria-pressed='true'] {
     color: #aaaaff;
   }

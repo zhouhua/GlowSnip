@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointer,
+} from 'react'
 import {
   ArrowUpRight,
   Check,
@@ -27,7 +33,7 @@ import {
 } from './geometry'
 import { errorText, mod, t } from './strings'
 
-type Drag = { start: Point; origin: Region | null; side: string; mark?: Mark }
+import { extend, movement, type Gesture } from './gesture'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const hex = (c: number) => '#' + c.toString(16).padStart(6, '0')
 const tools = [
@@ -56,8 +62,11 @@ function Shape({ mark: m }: { mark: Mark }) {
       return <rect fill={color} {...dim} />
     case 'ellipse':
       return <ellipse {...style} cx={r.x + r.w / 2} cy={r.y + r.h / 2} rx={r.w / 2} ry={r.h / 2} />
-    case 'pen':
-      return <polyline {...style} strokeLinejoin="round" points={m.points.join(' ')} />
+    case 'pen': {
+      const gaps = new Set(m.breaks)
+      const d = m.points.map(([x, y], i) => (!i || gaps.has(i) ? 'M' : 'L') + x + ' ' + y).join(' ')
+      return <path {...style} strokeLinejoin="round" d={d} />
+    }
     case 'arrow': {
       const theta = Math.atan2(b - y, a - x),
         length = Math.min(m.weight * 4.5, Math.hypot(b - y, a - x) * 0.65)
@@ -125,7 +134,8 @@ export function Editor({ id }: { id: number }) {
   const [cursor, setCursor] = useState<Point>()
   const [hover, setHover] = useState<Region>()
   const [draft, setDraft] = useState<Region>()
-  const [drag, setDrag] = useState<Drag>()
+  const active = useRef<Gesture | undefined>(undefined)
+  const [drag, setDrag] = useState<Gesture>()
   const [tool, setTool] = useState<Tool>()
   const [weight, setWeight] = useState(3)
   const [color, setColor] = useState(palette[0])
@@ -195,7 +205,7 @@ export function Editor({ id }: { id: number }) {
     }
   }
   async function output(save: boolean) {
-    if (!data.region || drag || locked.current) return
+    if (!data.region || active.current || locked.current) return
     locked.current = true
     setError('')
     try {
@@ -209,80 +219,125 @@ export function Editor({ id }: { id: number }) {
   function candidates(p: Point) {
     return [...meta!.windows.filter((r) => contains(r, p)), full(meta!)]
   }
-  function start(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || !meta || locked.current || drag) return
+  function start(e: ReactPointer<HTMLDivElement>) {
+    if (e.button !== 0 || !meta || locked.current || active.current) return
     const p = project(e.clientX, e.clientY)
     const side = (e.target as HTMLElement).dataset.side ?? ''
     const origin = data.region
     if (!side && !contains(view, [e.clientX, e.clientY])) return
     if (origin && !side && !contains(origin, p)) return
     const mark =
-      tool && !side
+      tool && origin && !side
         ? { tool, color, weight: Math.max(1, Math.round(weight * sx)), points: [p, p] }
         : undefined
-    e.currentTarget.setPointerCapture(e.pointerId)
-    setDrag({ start: p, origin, side, mark })
+    e.preventDefault()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* Window listeners still own this gesture. */
+    }
+    const g = { pointer: e.pointerId, start: p, last: p, origin, side, mark }
+    active.current = g
+    setDrag(g)
     setCursor([e.clientX, e.clientY])
     setError('')
   }
-  function update(e: PointerEvent<HTMLDivElement>, done = false) {
-    if (!meta || locked.current) return
-    const p = project(e.clientX, e.clientY)
-    if (!drag) {
-      if (!data.region && !done) {
-        const inView = contains(view, [e.clientX, e.clientY])
-        setCursor(inView ? [e.clientX, e.clientY] : undefined)
-        setHover(inView ? candidates(p)[0] : undefined)
-      }
-      return
-    }
+
+  function hoverAt(e: ReactPointer<HTMLDivElement>) {
+    if (!meta || active.current || data.region || locked.current) return
+    const here = contains(view, [e.clientX, e.clientY])
+    setCursor(here ? [e.clientX, e.clientY] : undefined)
+    setHover(here ? candidates(project(e.clientX, e.clientY))[0] : undefined)
+  }
+
+  function abortDrag() {
+    active.current = undefined
+    setDrag(undefined)
+    setDraft(undefined)
+  }
+
+  function update(e: PointerEvent) {
+    const g = active.current
+    if (!g || !meta || locked.current) return
+    const step = movement(g, e.pointerId, e.buttons, e.type === 'pointerup')
+    if (step === 'ignore') return
+    const done = step !== 'continue'
+    // Detach before awaiting IPC. A late move or lost capture cannot revive the stroke.
+    if (done) active.current = undefined
+    const p = step === 'finishLast' ? g.last : project(e.clientX, e.clientY)
     const {
       start: [x, y],
       origin,
       side,
       mark,
-    } = drag
-    if (mark) {
-      const r = origin!
-      const q: Point = [clamp(p[0], r.x, r.x + r.w), clamp(p[1], r.y, r.y + r.h)]
-      const m = {
-        ...mark,
-        points: mark.tool === 'pen' ? [...mark.points.slice(0, 32767), q] : [drag.start, q],
-      }
+    } = g
+    const next = { ...g, last: p }
+    if (mark && origin) {
+      const m = extend(mark, origin, g.last, p)
       if (done) {
+        const [a, b] = m.points[m.points.length - 1]
         if (
-          (x === q[0] && y === q[1] && mark.tool !== 'pen') ||
-          (mark.tool === 'cover' && (x === q[0] || y === q[1]))
+          (x === a && y === b && m.tool !== 'pen') ||
+          (m.tool === 'cover' && (x === a || y === b))
         )
-          setDrag(undefined)
+          abortDrag()
         else void apply({ op: 'draw', value: m })
-      } else setDrag({ ...drag, mark: m })
+      } else {
+        next.mark = m
+        active.current = next
+        setDrag(next)
+      }
       return
     }
+    if (!done) active.current = next
     setCursor([e.clientX, e.clientY])
     let box = origin
       ? side
         ? resize(origin, side, p)
         : move(origin, p[0] - x, p[1] - y, meta)
-      : region(drag.start, p)
+      : region(g.start, p)
     if (!box.w || !box.h) {
       if (!done) return
-      if (!box.w && !box.h) box = hover ?? candidates(p)[0]
+      if (!box.w && !box.h && step !== 'finishLast') box = hover ?? candidates(p)[0]
       else {
-        setDrag(undefined)
-        setDraft(undefined)
+        abortDrag()
         return
       }
     }
     setDraft(box)
     if (done) void apply({ op: 'select', value: box })
   }
-  function abortDrag() {
-    if (!locked.current) {
-      setDrag(undefined)
-      setDraft(undefined)
+
+  const updateRef = useRef(update)
+  useLayoutEffect(() => {
+    updateRef.current = update
+  })
+  useEffect(() => {
+    const pointer = (e: PointerEvent) => updateRef.current(e)
+    const cancel = (e: PointerEvent) => {
+      if (active.current?.pointer === e.pointerId) abortDrag()
     }
-  }
+    const blur = () => {
+      if (active.current) abortDrag()
+    }
+    const hidden = () => {
+      if (document.hidden) blur()
+    }
+    window.addEventListener('pointermove', pointer, true)
+    window.addEventListener('pointerup', pointer, true)
+    window.addEventListener('pointercancel', cancel, true)
+    window.addEventListener('lostpointercapture', cancel, true)
+    window.addEventListener('blur', blur)
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.removeEventListener('pointermove', pointer, true)
+      window.removeEventListener('pointerup', pointer, true)
+      window.removeEventListener('pointercancel', cancel, true)
+      window.removeEventListener('lostpointercapture', cancel, true)
+      window.removeEventListener('blur', blur)
+      document.removeEventListener('visibilitychange', hidden)
+    }
+  }, [])
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || !meta) return
@@ -342,9 +397,8 @@ export function Editor({ id }: { id: number }) {
       <div
         className="stage"
         onPointerDown={start}
-        onPointerMove={(e) => update(e)}
-        onPointerUp={(e) => update(e, true)}
-        onPointerCancel={abortDrag}
+        onPointerMove={hoverAt}
+        onDragStart={(e) => e.preventDefault()}
         onDoubleClick={() => {
           if (!tool) void output(false)
         }}
@@ -433,6 +487,7 @@ export function Editor({ id }: { id: number }) {
           {tools.map(([kind, Icon, title]) => (
             <button
               key={kind}
+              data-tool={kind}
               title={title}
               aria-label={title}
               aria-pressed={tool === kind}

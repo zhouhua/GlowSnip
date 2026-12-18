@@ -9,6 +9,16 @@ export const errorText = (err: unknown) => {
         '请在系统设置的「隐私与安全性 → 屏幕与系统音频录制」允许 GlowSnip，必要时重启应用。',
         'Allow GlowSnip under System Settings → Privacy & Security → Screen Recording. Restart the app if needed.',
       )
+    case 'settings':
+      return t(
+        '无法打开系统设置，请在隐私与安全性中打开屏幕录制。',
+        'Open Screen Recording under Privacy & Security in System Settings.',
+      )
+    case 'invalid':
+      return t(
+        '此组合不受系统支持，请尝试其他按键。',
+        'Unsupported shortcut. Try another combination.',
+      )
     case 'shortcut':
       return t('快捷键不可用，请换一个组合。', 'Shortcut unavailable. Choose another key.')
     case 'window':

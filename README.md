@@ -2,14 +2,16 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
-## 0.1.0 本地试用
+## 0.1.1 本地试用
 
-启动后可选「样图练习」或「像素校验」。这两个入口不申请屏幕录制权限，按 Esc 返回。关闭主窗口后应用常驻，使用菜单栏或托盘重新打开或退出。
+关闭主窗口后，macOS 点击程序坞图标，Windows 点击任务栏图标即可重新打开。也可从菜单栏或系统托盘选择「打开 GlowSnip」。使用「退出」完全结束进程。
 
-- 选择「开始截图」或按 macOS ⌘⇧A / Windows Ctrl+Shift+A，冻结捕获时鼠标所在的单个显示器。可在主窗口改用 S、G 或 X 搭配相同修饰键。macOS 需在隐私与安全性设置中允许屏幕录制，系统要求时退出再启动。
+- macOS 用户可直接在主窗口点击「去授权」。将浮条中的 GlowSnip 图标拖入系统设置的屏幕录制列表，打开开关。已在列表中时直接检查开关即可。若系统要求重启，请退出并重新启动。浮条指向当前运行的应用包，开发模式下的裸程序没有可拖放的 .app。
+- 默认快捷键为 macOS ⌘⇧A / Windows Ctrl+Shift+A。点击主界面快捷键区域后，可以按下自定义组合或使用建议。保存成功后才替换原绑定。清除并保存可关闭全局快捷键。系统保留按键不一定能被录入或注册。
+- 选择「开始截图」或使用快捷键，冻结捕获时鼠标所在的单个显示器。
 - 指向窗口预览可见范围，滚轮切换候选，单击选中或直接拖动框选。窗口选取裁切当前屏幕可见内容，不会恢复被其他窗口遮住的像素。
 - 拖动选区移动，八个控制柄缩放，方向键移动一实际像素，按住 Shift 移动十像素。G 临时切换流光，主窗口的流光开关会保存偏好。
-- 支持矩形、椭圆、箭头、画笔、实色遮挡。选择工具后连续绘制，右键退出工具，再右键丢弃截图。Esc 直接退出整次截图。
+- 支持矩形、椭圆、箭头、画笔、实色遮挡。按住鼠标越界再返回时，形状保持原起点，画笔在边界断开，整笔仍可一次撤销。选择工具后连续绘制，右键退出工具，再右键丢弃截图。Esc 直接退出整次截图。
 - ⌘/Ctrl+A 全选，⌘/Ctrl+Z 撤销，⌘/Ctrl+Shift+Z 重做。Enter、⌘/Ctrl+C、双击空白选区或完成按钮复制，⌘/Ctrl+S 另存 PNG。取消保存对话框后可继续编辑。
 
 ## 构建与检查
@@ -23,13 +25,13 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 | `npm ci` | 按锁文件安装前端依赖 |
 | `npm run tauri dev` | 运行桌面应用。单独运行 `npm run dev` 只提供前端预览 |
 | `npm run build` | TypeScript 检查和 Vite 打包 |
-| `npm test` | 坐标、倍率、移动、缩放和面板避让 |
+| `npm test` | 坐标、倍率、移动、缩放、面板避让、越界手势及快捷键 |
 | `cargo test --manifest-path src-tauri/Cargo.toml --locked` | PNG、Skia 遮挡、撤销与会话隔离 |
 | `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings` | Rust 静态检查 |
 | `npm run test:desktop` | 隐藏 WebView 验证前端输入、IPC、原生合成与退出 |
 | `npm run tauri build -- --bundles app` | 在 Mac 上构建应用包，位于 src-tauri/target/release/bundle/macos/ |
 
-测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次模拟关闭保存面板再按 Esc，验证会话释放。验收日志应同时出现两次 exact match 和一次 cancel released。
+测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次验证越界绘制、丢失松手消息、失焦中断，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现两次 exact match 和一次 cancel released。
 
 ## 实现范围
 

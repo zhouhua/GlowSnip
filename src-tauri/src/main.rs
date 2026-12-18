@@ -13,7 +13,7 @@ use tauri::{
     ipc::Response, AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 #[derive(serde::Serialize, Clone)]
 struct Meta {
@@ -28,7 +28,7 @@ struct Meta {
 #[serde(rename_all = "lowercase")]
 enum Source {
     Screen,
-    Sample,
+    #[cfg(feature = "smoke-test")]
     Grid,
 }
 struct Active {
@@ -44,7 +44,7 @@ struct Desktop {
     next: AtomicU64,
     starting: std::sync::atomic::AtomicBool,
     current: Mutex<Option<Active>>,
-    shortcut: Mutex<Option<String>>,
+    shortcut: Mutex<Option<Shortcut>>,
 }
 impl Desktop {
     fn access<T>(
@@ -81,7 +81,10 @@ fn show_home(app: &AppHandle) {
     if cfg!(feature = "smoke-test") {
         return;
     }
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -92,14 +95,9 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
     let cap = match source {
         Source::Screen => platform::capture()?,
-        _ => platform::Capture {
-            image: if source == Source::Grid {
-                session::calibration()
-            } else {
-                image::load_from_memory(include_bytes!("../../public/ridges.png"))
-                    .map_err(|_| "render")?
-                    .into_rgba8()
-            },
+        #[cfg(feature = "smoke-test")]
+        Source::Grid => platform::Capture {
+            image: session::calibration(),
             windows: vec![],
             #[cfg(target_os = "macos")]
             display: 0,
@@ -149,6 +147,7 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
         return Err("window");
     };
     let handle = app.clone();
+
     editor.on_window_event(move |e| {
         if matches!(e, tauri::WindowEvent::Destroyed) && handle.state::<Desktop>().release(id) {
             show_home(&handle)
@@ -168,12 +167,13 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-async fn begin(window: WebviewWindow, source: Source, glow: bool) -> Result<()> {
+async fn begin(window: WebviewWindow, glow: bool) -> Result<()> {
     home(&window)?;
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
     let app = window.app_handle().clone();
+    let source = Source::Screen;
     let state = app.state::<Desktop>();
     if state.starting.swap(true, Ordering::SeqCst) {
         return Err("busy");
@@ -182,7 +182,10 @@ async fn begin(window: WebviewWindow, source: Source, glow: bool) -> Result<()> 
         if state.current.lock().map_err(|_| "session")?.is_some() {
             return Err("busy");
         }
-        if window.is_visible().map_err(|_| "window")? {
+        if window.is_visible().map_err(|_| "window")? && !window.is_minimized().unwrap_or(false) {
+            #[cfg(windows)]
+            window.minimize().map_err(|_| "window")?;
+            #[cfg(not(windows))]
             window.hide().map_err(|_| "window")?;
             if source == Source::Screen {
                 // Allow the compositor to remove our launcher before freezing the display.
@@ -342,25 +345,33 @@ async fn hotkey(window: WebviewWindow, key: String, state: State<'_, Desktop>) -
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
-    if !["A", "S", "X", "G"].contains(&key.as_str()) {
-        return Err("invalid");
-    }
+
     let mut active = state.shortcut.lock().map_err(|_| "shortcut")?;
-    let next = format!("CommandOrControl+Shift+{key}");
+    if key.is_empty() {
+        if let Some(old) = *active {
+            window
+                .global_shortcut()
+                .unregister(old)
+                .map_err(|_| "shortcut")?;
+            *active = None;
+        }
+        return Ok(());
+    }
+    let next = key.parse::<Shortcut>().map_err(|_| "invalid")?;
     if active.as_ref() == Some(&next) {
         return Ok(());
     }
     window
         .global_shortcut()
-        .on_shortcut(next.as_str(), |app, _, event| {
+        .on_shortcut(next, |app, _, event| {
             if event.state == ShortcutState::Pressed {
                 let _ = app.emit_to("main", "capture", ());
             }
         })
         .map_err(|_| "shortcut")?;
     if let Some(old) = active.as_ref() {
-        if window.global_shortcut().unregister(old.as_str()).is_err() {
-            let _ = window.global_shortcut().unregister(next.as_str());
+        if window.global_shortcut().unregister(*old).is_err() {
+            let _ = window.global_shortcut().unregister(next);
             return Err("shortcut");
         }
     }
@@ -373,6 +384,29 @@ async fn load_failed(window: WebviewWindow, id: u64, state: State<'_, Desktop>) 
     finish(&window, id, &state, true)?;
     let _ = app.emit_to("main", "failure", "window");
     Ok(())
+}
+#[tauri::command]
+fn permission_status(window: WebviewWindow) -> Result<bool> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    return Ok(platform::granted());
+    #[cfg(not(target_os = "macos"))]
+    Ok(true)
+}
+
+#[tauri::command]
+async fn guide_permission(window: WebviewWindow) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    #[cfg(target_os = "macos")]
+    return platform::guide(&window);
+    #[cfg(not(target_os = "macos"))]
+    Err("settings")
 }
 fn main() {
     let mut context = tauri::generate_context!();
@@ -391,7 +425,9 @@ fn main() {
             cancel,
             export,
             hotkey,
-            load_failed
+            load_failed,
+            permission_status,
+            guide_permission
         ])
         .setup(|app| {
             #[cfg(feature = "smoke-test")]
@@ -400,7 +436,7 @@ fn main() {
             }
             use tauri::menu::{Menu, MenuItem};
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(tauri::ActivationPolicy::Regular);
             let cn = platform::chinese();
             let item = |id: &str, zh: &str, en: &str| {
                 MenuItem::with_id(app, id, if cn { zh } else { en }, true, None::<&str>)
@@ -408,7 +444,7 @@ fn main() {
             let capture = item("capture", "截图", "Capture")?;
             let open = item("open", "打开 GlowSnip", "Open GlowSnip")?;
             let quit = item("quit", "退出", "Quit")?;
-            let menu = Menu::with_items(app, &[&capture, &open, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &capture, &quit])?;
             tauri::tray::TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
@@ -432,12 +468,27 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();
+                    #[cfg(windows)]
+                    let _ = window.minimize();
+                    #[cfg(not(windows))]
                     let _ = window.hide();
                 }
             }
         })
-        .run(context)
+        .build(context)
         .expect("GlowSnip startup failed")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if !_app
+                    .webview_windows()
+                    .keys()
+                    .any(|label| label.starts_with("capture-"))
+                {
+                    show_home(_app)
+                }
+            }
+        })
 }
 
 #[cfg(test)]
@@ -454,7 +505,7 @@ mod tests {
                 height: 1,
                 glow: true,
                 windows: vec![],
-                source: Source::Grid,
+                source: Source::Screen,
             },
             #[cfg(target_os = "macos")]
             display: 0,
@@ -468,5 +519,18 @@ mod tests {
         assert_eq!(state.access("capture-42", 42, |a| Ok(a.data.id)), Ok(42));
         assert!(state.release(42));
         assert_eq!(state.access("capture-42", 42, |_| Ok(())), Err("stale"));
+    }
+
+    #[test]
+    fn parse_custom_hotkeys_without_registering_system_keys() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers};
+        let custom = "Control+Alt+Super+Digit7".parse::<Shortcut>().unwrap();
+        assert_eq!(
+            custom.mods,
+            Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER
+        );
+        assert_eq!(custom.key, Code::Digit7);
+        assert_eq!("F9".parse::<Shortcut>().unwrap().key, Code::F9);
+        assert!("Control+Shift".parse::<Shortcut>().is_err());
     }
 }

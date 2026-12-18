@@ -2,7 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { Region, Point } from './geometry'
 
-export type Source = 'screen' | 'sample' | 'grid'
+export type Source = 'screen' | 'grid'
 export type Meta = {
   id: number
   width: number
@@ -12,7 +12,7 @@ export type Meta = {
   source: Source
 }
 export type Tool = 'arrow' | 'box' | 'ellipse' | 'pen' | 'cover'
-export type Mark = { tool: Tool; color: number; weight: number; points: Point[] }
+export type Mark = { tool: Tool; color: number; weight: number; points: Point[]; breaks?: number[] }
 export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
 export type Action =
   | { op: 'select'; value: Region }
@@ -21,7 +21,9 @@ export type Action =
 
 export const native = {
   available: isTauri(),
-  start: (source: Source, glow: boolean) => invoke<void>('begin', { source, glow }),
+  start: (glow: boolean) => invoke<void>('begin', { glow }),
+  permission: () => invoke<boolean>('permission_status'),
+  guide: () => invoke<void>('guide_permission'),
   hotkey: (key: string) => invoke<void>('hotkey', { key }),
   listen: (start: () => void, fail: (e: string) => void) =>
     Promise.all([listen('capture', start), listen<string>('failure', (e) => fail(e.payload))]),

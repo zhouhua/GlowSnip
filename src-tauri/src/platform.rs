@@ -18,6 +18,8 @@ mod mac {
     extern "C" {
         fn gs_capture(ctx: *mut c_void, receive: Receive) -> i32;
         fn gs_chinese() -> bool;
+        fn gs_granted() -> bool;
+        fn gs_permission_guide() -> bool;
         fn gs_position(handle: *mut c_void, display: u32) -> bool;
     }
     extern "C" fn receive(
@@ -52,6 +54,23 @@ mod mac {
             _ => Err("capture"),
         }
     }
+    pub fn granted() -> bool {
+        unsafe { gs_granted() }
+    }
+    pub fn guide(window: &tauri::WebviewWindow) -> Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let _ = tx.send(unsafe { gs_permission_guide() });
+            })
+            .map_err(|_| "settings")?;
+        if rx.recv_timeout(std::time::Duration::from_secs(10)) == Ok(true) {
+            Ok(())
+        } else {
+            Err("settings")
+        }
+    }
+
     pub fn place(window: &tauri::WebviewWindow, display: u32) -> Result<()> {
         let w = window.clone();
         let (tx, rx) = std::sync::mpsc::channel();

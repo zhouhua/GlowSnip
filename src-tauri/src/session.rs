@@ -38,6 +38,8 @@ pub struct Mark {
     pub color: u32,
     pub weight: u32,
     pub points: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub breaks: Vec<usize>,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -121,6 +123,8 @@ impl Session {
                             && (1..=96).contains(&m.weight)
                             && (2..=32768).contains(&m.points.len())
                             && s.marks.len() < 512
+                            && m.breaks.iter().all(|&i| i > 0 && i < m.points.len())
+                            && m.breaks.windows(2).all(|w| w[0] < w[1])
                             && m.points.iter().all(|[x, y]| *x <= w && *y <= h) =>
                     {
                         self.steps.push(Step::Stroke);
@@ -187,7 +191,10 @@ impl Session {
                         canvas.draw_rect(rect, &paint);
                     }
                     Tool::Pen => {
-                        for pair in m.points.windows(2) {
+                        for (i, pair) in m.points.windows(2).enumerate() {
+                            if m.breaks.binary_search(&(i + 1)).is_ok() {
+                                continue;
+                            }
                             canvas.draw_line(xy(pair[0]), xy(pair[1]), &paint);
                         }
                     }
@@ -226,6 +233,7 @@ pub fn png(img: &RgbaImage) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(any(test, feature = "smoke-test"))]
 pub fn calibration() -> RgbaImage {
     RgbaImage::from_fn(1600, 1200, |x, y| {
         let rgb = if x % 100 == 0 || y % 100 == 0 {
@@ -338,6 +346,7 @@ mod tests {
             1,
             Action::Draw(Mark {
                 tool: Tool::Cover,
+                breaks: vec![],
                 weight: 2,
                 color: 0x171925,
                 points: vec![[5, 6], [12, 15]],
@@ -362,5 +371,38 @@ mod tests {
         assert!(s.edit.marks.is_empty());
         s.apply(5, Action::Redo).unwrap();
         assert_eq!(s.render(6).unwrap().get_pixel(5, 6).0, [23, 25, 37, 255]);
+    }
+
+    #[test]
+    fn pen_reentry_is_one_undoable_mark_with_no_connecting_line() {
+        let paper = image::Rgba([255; 4]);
+        let mut s = Session::new(9, RgbaImage::from_pixel(50, 50, paper));
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 5,
+                y: 5,
+                w: 40,
+                h: 40,
+            }),
+        )
+        .unwrap();
+        s.apply(
+            1,
+            Action::Draw(Mark {
+                tool: Tool::Pen,
+                color: 0,
+                weight: 4,
+                points: vec![[10, 10], [45, 10], [45, 35], [15, 35]],
+                breaks: vec![2],
+            }),
+        )
+        .unwrap();
+        let out = s.render(2).unwrap();
+        assert_eq!(*out.get_pixel(39, 18), paper);
+        assert_eq!(out.get_pixel(20, 5).0, [0, 0, 0, 255]);
+        assert_eq!(out.get_pixel(20, 30).0, [0, 0, 0, 255]);
+        s.apply(2, Action::Undo).unwrap();
+        assert!(s.render(3).unwrap().pixels().all(|color| *color == paper));
     }
 }
