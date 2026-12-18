@@ -54,7 +54,7 @@ pub struct Mark {
 }
 
 impl Mark {
-    fn valid(&self, width: u32, height: u32) -> bool {
+    pub(crate) fn valid(&self, width: u32, height: u32) -> bool {
         self.color <= 0xffffff
             && match self.tool {
                 Tool::Text => (6..=256).contains(&self.weight),

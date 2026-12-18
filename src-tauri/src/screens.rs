@@ -84,6 +84,8 @@ pub fn close(app: &AppHandle, ids: Vec<u64>) {
     for id in ids {
         if let Some(w) = app.get_webview_window(&format!("capture-{id}")) {
             let _ = w.hide();
+            #[cfg(feature = "smoke-test")]
+            smoke::drain(&w);
             let _ = w.destroy();
         }
     }

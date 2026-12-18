@@ -147,3 +147,11 @@ void gs_pin_alpha(void *handle, double alpha) {
     NSWindow *window = (__bridge NSWindow *)handle;
     window.alphaValue = alpha;
 }
+
+// Read only current pointer and modifier state, without event taps.
+uint32_t gs_pin_modifiers(void) {
+    NSEventModifierFlags flags = NSEvent.modifierFlags;
+    return (NSEvent.pressedMouseButtons & 1) |
+        ((flags & NSEventModifierFlagShift) ? 2 : 0) |
+        ((flags & NSEventModifierFlagOption) ? 4 : 0);
+}

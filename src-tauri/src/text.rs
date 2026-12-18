@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use skia_safe::{images, AlphaType, ColorType, Data, Image, ImageInfo};
 use std::io::Cursor;
 
-// Keep editable content in the session only. The transparent glyph layer is
+// Editable text belongs to the session or encrypted pin. The glyph layer is
 // produced at capture resolution by the host WebView, including font fallback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {

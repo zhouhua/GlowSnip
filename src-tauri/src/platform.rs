@@ -277,3 +277,17 @@ pub fn pin_alpha(window: &tauri::WebviewWindow, alpha: f64) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+pub fn pin_modifiers() -> u32 {
+    extern "C" {
+        fn gs_pin_modifiers() -> u32;
+    }
+    unsafe { gs_pin_modifiers() }
+}
+#[cfg(windows)]
+pub fn pin_modifiers() -> u32 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    let held = |key: u16| u32::from(unsafe { GetAsyncKeyState(key as i32) } < 0);
+    held(VK_LBUTTON) | (held(VK_SHIFT) << 1) | (held(VK_MENU) << 2)
+}

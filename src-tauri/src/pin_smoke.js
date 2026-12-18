@@ -45,6 +45,25 @@ let check = 0
     await wait(() => q('.pin-image') && covered())
     if ((pixel('.pin-image', 130, 90) !== before) !== accept) throw Error()
   }
+  const enabled = (name) => q('[data-action=' + name + ']').getAttribute('aria-pressed') === 'true'
+  action('lock')
+  await wait(
+    () => enabled('lock') && q('[data-action=edit]').disabled && q('[data-action=fold]').disabled,
+  )
+  action('lock')
+  await wait(() => !enabled('lock'))
+  action('fold')
+  await wait(() => enabled('fold') && q('[data-action=edit]').disabled)
+  action('fold')
+  await wait(() => !enabled('fold'))
+  action('through')
+  await wait(() => enabled('through'))
+  action('through')
+  await wait(() => !enabled('through'))
+  action('fold')
+  await wait(() => enabled('fold'))
+  action('lock')
+  await wait(() => enabled('lock'))
   action('close')
 })().catch(() => {
   document.title = 'pin-failed-' + check

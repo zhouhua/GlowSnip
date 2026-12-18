@@ -4,6 +4,17 @@ export const mac = /Mac/.test(navigator.platform)
 export const mod = mac ? '⌘' : 'Ctrl'
 export const errorText = (err: unknown) => {
   switch (String(err)) {
+    case 'storage':
+      return t(
+        '无法读写贴图，请检查磁盘空间和系统密钥权限。',
+        'Cannot access pins. Check free space and system key permissions.',
+      )
+    case 'noPins':
+      return t('没有可恢复的最近关闭贴图。', 'No recently closed pins to restore.')
+    case 'locked':
+      return t('请先解锁贴图。', 'Unlock the pin first.')
+    case 'folded':
+      return t('请先展开贴图。', 'Expand the pin first.')
     case 'permission':
       return t(
         '请在系统设置的「隐私与安全性 → 屏幕与系统音频录制」允许 GlowSnip，必要时重启应用。',

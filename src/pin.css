@@ -73,8 +73,32 @@
   width: 104px;
   max-width: calc(100% - 8px);
 }
+
+.pin-action {
+  display: contents;
+}
+.pin-view:not(.menu-open)
+  .pin-actions
+  :is([data-action='through'], [data-action='fold'], [data-action='zoom']) {
+  display: none;
+}
+.pin-view [role='status'] {
+  pointer-events: none;
+  max-width: 98%;
+  white-space: normal;
+  text-align: center;
+}
 @media (max-width: 218px) {
-  .pin-view:not(.menu-open) .pin-actions button:not([data-action='edit'], [data-action='close']) {
+  .pin-view:not(.menu-open) .pin-actions button:not([data-action='more'], [data-action='close']) {
     display: none;
+  }
+}
+@media (max-height: 111px) {
+  .pin-view.menu-open .pin-actions {
+    gap: 2px 5px;
+    padding: 1px 5px;
+  }
+  .pin-view.menu-open .pin-actions button {
+    height: 22px;
   }
 }

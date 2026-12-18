@@ -1,4 +1,10 @@
 use super::*;
+use crate::pin_store::{now, Archive, Layout, Preferences};
+use std::sync::OnceLock;
+mod manage;
+#[cfg(feature = "smoke-test")]
+pub use manage::fixture_install;
+pub use manage::{install, menu_event, restore_open};
 use std::collections::HashMap;
 use std::sync::mpsc;
 use tauri::{PhysicalPosition as Pos, PhysicalSize as Size};
@@ -51,24 +57,37 @@ struct Pin {
     doc: Session,
     draft: Option<Session>,
     ready: Option<mpsc::Sender<()>>,
-    original: Size<u32>,
+    layout: Layout,
+    dragging: bool,
+    bypass: bool,
+    visible: bool,
+    shift: bool,
     restore: Option<(Pos<i32>, Size<u32>)>,
-    alpha: f64,
-    zoom: f64,
-    top: bool,
 }
 #[derive(Default)]
-pub struct Pins(Mutex<HashMap<u64, Pin>>);
+pub struct Pins {
+    windows: Mutex<HashMap<u64, Pin>>,
+    archive: OnceLock<Mutex<Archive>>,
+    restoring: std::sync::atomic::AtomicBool,
+}
+
 impl Pins {
+    fn record(&self, layout: Layout, doc: Option<&Session>) -> Result<()> {
+        if let Some(archive) = self.archive.get() {
+            return archive.lock().map_err(|_| "storage")?.record(layout, doc);
+        }
+        Err("storage")
+    }
+
     fn access<T>(&self, label: &str, id: u64, f: impl FnOnce(&mut Pin) -> Result<T>) -> Result<T> {
         if label != format!("pin-{id}") {
             return Err("denied");
         }
-        let mut pins = self.0.lock().map_err(|_| "session")?;
+        let mut pins = self.windows.lock().map_err(|_| "session")?;
         f(pins.get_mut(&id).ok_or("stale")?)
     }
     fn remove(&self, id: u64) {
-        if let Ok(mut pins) = self.0.lock() {
+        if let Ok(mut pins) = self.windows.lock() {
             pins.remove(&id);
         }
     }
@@ -89,6 +108,9 @@ pub struct Info {
     zoom: f64,
     alpha: f64,
     top: bool,
+    locked: bool,
+    through: bool,
+    folded: bool,
     edit: Option<Edit>,
 }
 impl Pin {
@@ -96,9 +118,12 @@ impl Pin {
         Info {
             width: self.doc.image.width(),
             height: self.doc.image.height(),
-            zoom: self.zoom,
-            alpha: self.alpha,
-            top: self.top,
+            zoom: self.layout.zoom,
+            alpha: self.layout.alpha,
+            top: self.layout.top,
+            locked: self.layout.locked,
+            through: self.layout.through,
+            folded: self.layout.expanded.is_some(),
             edit: self.draft.as_ref().map(|d| d.edit.clone()),
         }
     }
@@ -165,9 +190,53 @@ pub async fn pin_capture(
         pos.x + px(r.x).min(screen.width.saturating_sub(size.width)) as i32,
         pos.y + py(r.y).min(screen.height.saturating_sub(size.height)) as i32,
     );
+    let layout = Layout::new([origin.x, origin.y], [original.width, original.height]);
+    let app = window.app_handle().clone();
+    let child = present(&app, id, doc, layout, size).await?;
+    let start = (|| {
+        state.access(window.label(), id, |a| {
+            if a.data.edit.revision == revision {
+                Ok(())
+            } else {
+                Err("stale")
+            }
+        })?;
+        pins.access(child.label(), id, |p| pins.record(p.layout, Some(&p.doc)))?;
+        display(&child, id, &pins)?;
+        finish(&window, id, &state, false)?;
+        #[cfg(feature = "smoke-test")]
+        child
+            .eval(include_str!("pin_smoke.js"))
+            .map_err(|_| "window")?;
+        Ok(())
+    })();
+    if start.is_err() {
+        pins.remove(id);
+        let _ = child.destroy();
+    }
+    start
+}
+fn display(child: &WebviewWindow, id: u64, pins: &Pins) -> Result<()> {
+    if !cfg!(feature = "smoke-test") {
+        child.show().map_err(|_| "window")?;
+    }
+    pins.access(child.label(), id, |p| {
+        p.visible = true;
+        Ok(())
+    })
+}
+async fn present(
+    app: &AppHandle,
+    id: u64,
+    doc: Session,
+    layout: Layout,
+    size: Size<u32>,
+) -> Result<WebviewWindow> {
+    let pins = app.state::<Pins>();
+    let origin = Pos::new(layout.pos[0], layout.pos[1]);
     let (tx, rx) = mpsc::channel();
     {
-        let mut storage = pins.0.lock().map_err(|_| "session")?;
+        let mut storage = pins.windows.lock().map_err(|_| "session")?;
         if storage.contains_key(&id) {
             return Err("busy");
         }
@@ -177,17 +246,17 @@ pub async fn pin_capture(
                 doc,
                 draft: None,
                 ready: Some(tx),
-                original,
+                layout,
+                dragging: false,
+                bypass: false,
+                visible: false,
+                shift: false,
                 restore: None,
-                alpha: 1.,
-                zoom: 1.,
-                top: true,
             },
         );
     }
-    let app = window.app_handle().clone();
     let builder = WebviewWindowBuilder::new(
-        &app,
+        app,
         format!("pin-{id}"),
         WebviewUrl::App(format!("index.html?pin={id}").into()),
     )
@@ -198,7 +267,7 @@ pub async fn pin_capture(
     .shadow(true)
     .resizable(false)
     .skip_taskbar(true)
-    .always_on_top(true)
+    .always_on_top(layout.top)
     .disable_drag_drop_handler();
     #[cfg(feature = "smoke-test")]
     let builder = builder.on_document_title_changed(|window, title| {
@@ -229,21 +298,12 @@ pub async fn pin_capture(
         .await
         .map_err(|_| "window")?
         .map_err(|_| "window")?;
-        state.access(window.label(), id, |a| {
-            if a.data.edit.revision == revision {
-                Ok(())
-            } else {
-                Err("stale")
-            }
-        })?;
-        if !cfg!(feature = "smoke-test") {
-            child.show().map_err(|_| "window")?;
+        if layout.alpha != 1. {
+            platform::pin_alpha(&child, layout.alpha)?;
         }
-        finish(&window, id, &state, false)?;
-        #[cfg(feature = "smoke-test")]
-        child
-            .eval(include_str!("pin_smoke.js"))
-            .map_err(|_| "window")?;
+        if layout.through {
+            child.set_ignore_cursor_events(true).map_err(|_| "window")?;
+        }
         Ok(())
     }
     .await;
@@ -251,7 +311,7 @@ pub async fn pin_capture(
         pins.remove(id);
         let _ = child.destroy();
     }
-    start
+    start.map(|()| child)
 }
 
 #[tauri::command]
@@ -270,7 +330,10 @@ pub async fn pin_pixels(window: WebviewWindow, id: u64, pins: State<'_, Pins>) -
 pub enum Command {
     Info,
     Ready,
-    Drag,
+    Drag { shift: bool },
+    Lock,
+    Through,
+    Fold,
     Close,
     Top,
     Copy,
@@ -291,7 +354,11 @@ pub async fn pin_action(
     use Command::*;
     let access = |f: &mut dyn FnMut(&mut Pin) -> Result<()>| {
         pins.access(window.label(), id, |p| {
+            let before = p.layout;
             f(p)?;
+            if p.visible && p.layout != before {
+                pins.record(p.layout, None)?;
+            }
             Ok(p.info())
         })
     };
@@ -320,6 +387,12 @@ pub async fn pin_action(
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     let handle = app.clone();
                     std::thread::spawn(move || {
+                        if tauri::async_runtime::block_on(manage::fixture_restore(&handle)).is_err()
+                        {
+                            eprintln!("Pin restore failed");
+                            handle.exit(1);
+                            return;
+                        }
                         println!("Pin mask, edit, discard and close: true");
                         if open_session(&handle, Source::Grid, true).is_err() {
                             handle.exit(1)
@@ -328,6 +401,17 @@ pub async fn pin_action(
                 }
             });
         }
+        pins.access(window.label(), id, |p| {
+            if p.visible {
+                let mut closed = p.layout;
+                closed.closed = Some(now());
+                pins.record(closed, Some(&p.doc))?;
+                p.visible = false;
+            }
+            Ok(())
+        })?;
+        #[cfg(feature = "smoke-test")]
+        smoke::drain(&window);
         window.destroy().map_err(|_| "window")?;
         pins.remove(id);
         return Ok(info);
@@ -335,23 +419,72 @@ pub async fn pin_action(
     if info.edit.is_some() != matches!(command, Commit { .. } | Discard) {
         return Err("busy");
     }
+    if info.locked
+        && matches!(
+            command,
+            Drag { .. } | Zoom { .. } | Alpha { .. } | Edit | Fold
+        )
+    {
+        return Err("locked");
+    }
+    if info.folded && matches!(command, Zoom { .. } | Edit) {
+        return Err("folded");
+    }
     match command {
-        Drag => {
+        Drag { shift } => {
             if !cfg!(feature = "smoke-test") {
+                access(&mut |p| {
+                    p.dragging = true;
+                    p.shift = shift;
+                    Ok(())
+                })?;
                 window.start_dragging().map_err(|_| "window")?;
             }
+        }
+        Lock => {
+            return access(&mut |p| {
+                p.layout.locked = !p.layout.locked;
+                Ok(())
+            })
+        }
+        Through => {
+            window
+                .set_ignore_cursor_events(!info.through)
+                .map_err(|_| "window")?;
+            return access(&mut |p| {
+                p.layout.through = !info.through;
+                p.bypass = false;
+                Ok(())
+            });
+        }
+        Fold => {
+            let (pos, _) = frame(&window)?;
+            let mut layout = pins.access(window.label(), id, |p| Ok(p.layout))?;
+            if let Some(expanded) = layout.expanded.take() {
+                layout.pos = expanded;
+            } else {
+                layout.pos = [pos.x, pos.y];
+                layout.expanded = Some(layout.pos);
+            }
+            let size = manage::dimensions(layout, min_size(&window)?);
+            layout.pos = manage::reachable(window.app_handle(), layout.pos, size);
+            place(&window, Pos::new(layout.pos[0], layout.pos[1]), size)?;
+            return access(&mut |p| {
+                p.layout = layout;
+                Ok(())
+            });
         }
         Top => {
             window.set_always_on_top(!info.top).map_err(|_| "window")?;
             return access(&mut |p| {
-                p.top = !info.top;
+                p.layout.top = !info.top;
                 Ok(())
             });
         }
         Alpha { value } if (0.2..=1.).contains(&value) => {
             platform::pin_alpha(&window, value)?;
             return access(&mut |p| {
-                p.alpha = value;
+                p.layout.alpha = value;
                 Ok(())
             });
         }
@@ -360,13 +493,16 @@ pub async fn pin_action(
                 && (0.0..=1.).contains(&x)
                 && (0.0..=1.).contains(&y) =>
         {
-            let base = pins.access(window.label(), id, |p| Ok(p.original))?;
+            let base = pins.access(window.label(), id, |p| {
+                Ok(Size::new(p.layout.original[0], p.layout.original[1]))
+            })?;
             let (pos, old) = frame(&window)?;
             let size = zoom_size(base, min_size(&window)?, value);
             let new_pos = resize_around(pos, old, size, x, y);
             place(&window, new_pos, size)?;
             return access(&mut |p| {
-                p.zoom = value;
+                p.layout.pos = [new_pos.x, new_pos.y];
+                p.layout.zoom = value;
                 Ok(())
             });
         }
@@ -400,25 +536,24 @@ pub async fn pin_action(
         }
         Commit { .. } | Discard => {
             let (pos, size) = pins.access(window.label(), id, |p| p.restore.ok_or("stale"))?;
-            let next = pins.access(window.label(), id, |p| match command {
-                Commit { revision } => {
-                    snapshot(p.draft.as_ref().ok_or("stale")?, revision).map(Some)
-                }
-                _ => Ok(None),
-            })?;
-            place(&window, pos, size)?;
-            platform::pin_alpha(&window, info.alpha)?;
-            return pins.access(window.label(), id, |p| {
-                if let Some(doc) = next {
-                    if p.draft.as_ref().map(|d| d.edit.revision) != Some(doc.edit.revision) {
-                        return Err("stale");
-                    }
+            // Leave the editor in place on disk/keychain failure. Never publish a
+            // replacement in memory while its previous pixels remain on disk.
+            let next = pins.access(window.label(), id, |p| {
+                if let Commit { revision } = command {
+                    let doc = snapshot(p.draft.as_ref().ok_or("stale")?, revision)?;
+                    pins.record(p.layout, Some(&doc))?;
                     p.doc = doc;
                 }
                 p.draft = None;
                 p.restore = None;
                 Ok(p.info())
-            });
+            })?;
+            if place(&window, pos, size).is_err()
+                || platform::pin_alpha(&window, info.alpha).is_err()
+            {
+                let _ = window.emit_to("main", "failure", "window");
+            }
+            return Ok(next);
         }
         Copy | Save => {
             if cfg!(feature = "smoke-test") {

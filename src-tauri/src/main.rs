@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod annotation;
 mod pin;
+mod pin_store;
 mod platform;
 mod redaction;
 mod screens;
@@ -8,6 +9,7 @@ mod session;
 #[cfg(feature = "smoke-test")]
 mod smoke;
 mod text;
+mod vault;
 
 use session::{Action, Edit, Region, Result, Session};
 use std::sync::{
@@ -479,7 +481,7 @@ fn main() {
             if cfg!(feature = "smoke-test") {
                 return smoke::start(app);
             }
-            use tauri::menu::{Menu, MenuItem};
+            use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Regular);
             let cn = platform::chinese();
@@ -489,7 +491,46 @@ fn main() {
             let capture = item("capture", "截图", "Capture")?;
             let open = item("open", "打开 GlowSnip", "Open GlowSnip")?;
             let quit = item("quit", "退出", "Quit")?;
-            let menu = Menu::with_items(app, &[&open, &capture, &quit])?;
+            let settings = pin::install(app.handle());
+            let prefs = settings.unwrap_or_default();
+            let toggle = |id: &str, zh: &str, en: &str, on| {
+                CheckMenuItem::with_id(
+                    app,
+                    id,
+                    if cn { zh } else { en },
+                    settings.is_ok(),
+                    on,
+                    None::<&str>,
+                )
+            };
+            let reopen = item("pin-reopen", "恢复最近关闭的贴图", "Reopen last closed pin")?;
+            let reset = item(
+                "pin-reset",
+                "解除全部鼠标穿透",
+                "Disable click-through for all pins",
+            )?;
+            let clear = item("pin-clear", "清空最近关闭", "Clear recently closed pins")?;
+            let auto = toggle(
+                "pin-auto",
+                "启动时恢复贴图",
+                "Restore pins on launch",
+                prefs.restore,
+            )?;
+            let recent = toggle(
+                "pin-recent",
+                "保留最近关闭的贴图（关闭即清空）",
+                "Keep recent pins (off clears them)",
+                prefs.recent,
+            )?;
+            let snap = toggle("pin-snap", "贴图自动吸附", "Snap pins", prefs.snap)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let pins = Submenu::with_items(
+                app,
+                if cn { "贴图" } else { "Pins" },
+                true,
+                &[&reopen, &reset, &sep, &auto, &snap, &recent, &clear],
+            )?;
+            let menu = Menu::with_items(app, &[&open, &capture, &pins, &quit])?;
             tauri::tray::TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
@@ -500,6 +541,7 @@ fn main() {
                         let _ = app.emit_to("main", "capture", ());
                     }
                     "open" => show_home(app),
+                    id if id.starts_with("pin-") => pin::menu_event(app, id),
                     "quit" => app.exit(0),
                     _ => (),
                 })
@@ -507,11 +549,36 @@ fn main() {
             let home =
                 WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             home.show()?;
+            if settings.is_ok() && prefs.restore {
+                pin::restore_open(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+                if let Some(id) = window
+                    .label()
+                    .strip_prefix("pin-")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    if let Some(w) = app.get_webview_window(window.label()) {
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = pin::pin_action(
+                                w,
+                                id,
+                                pin::Command::Close,
+                                app.state::<pin::Pins>(),
+                            )
+                            .await
+                            {
+                                show_home(&app);
+                                let _ = app.emit_to("main", "failure", e);
+                            }
+                        });
+                    }
+                } else if window.label() == "main" {
                     api.prevent_close();
                     #[cfg(windows)]
                     let _ = window.minimize();

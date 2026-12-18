@@ -4,6 +4,15 @@ pub static GUIDE_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 pub static DIALOG_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+// The hidden macOS fixtures run unthrottled, including the animated border.
+// Stop pending display links before immediately recycling multiple WebViews.
+pub fn drain(window: &WebviewWindow) {
+    if cfg!(target_os = "macos") {
+        let _ = window.eval("document.getAnimations().forEach(animation => animation.cancel())");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 pub fn frames(first: u64) -> Vec<platform::Capture> {
     let frame = |image, screen: u32| platform::Capture {
         image,
@@ -68,6 +77,7 @@ pub fn after_group_cancel(app: AppHandle) {
     });
 }
 pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    pin::fixture_install(app.handle())?;
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
     let _fixture = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?

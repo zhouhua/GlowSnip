@@ -51,9 +51,26 @@ export type PinInfo = {
   zoom: number
   alpha: number
   top: boolean
+  locked: boolean
+  through: boolean
+  folded: boolean
 }
 export type PinCommand =
-  | { op: 'info' | 'ready' | 'drag' | 'close' | 'top' | 'edit' | 'discard' | 'copy' | 'save' }
+  | {
+      op:
+        | 'info'
+        | 'ready'
+        | 'fold'
+        | 'lock'
+        | 'through'
+        | 'close'
+        | 'top'
+        | 'edit'
+        | 'discard'
+        | 'copy'
+        | 'save'
+    }
+  | { op: 'drag'; shift: boolean }
   | { op: 'alpha'; value: number }
   | { op: 'zoom'; value: number; x: number; y: number }
   | { op: 'commit'; revision: number }

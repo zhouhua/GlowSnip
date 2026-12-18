@@ -1,5 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Copy, Download, Pencil, Pin, PinOff, X, Maximize2 } from 'lucide-react'
+import {
+  Copy,
+  Download,
+  Pencil,
+  Pin,
+  PinOff,
+  X,
+  Maximize2,
+  Lock,
+  LockOpen,
+  MousePointer2,
+  MousePointer2Off,
+  Minimize2,
+  Expand,
+  Ellipsis,
+} from 'lucide-react'
 import { native, type PinCommand, type PinInfo } from './native'
 import { Editor } from './Editor'
 import { clamp } from './geometry'
@@ -14,6 +29,7 @@ export function PinnedImage({ id }: { id: number }) {
   const [notice, setNotice] = useState('')
   const handoff = useRef(false)
   const pending = useRef(false)
+  const lastPress = useRef({ time: -1000, x: 0, y: 0 })
   const command = (cmd: PinCommand) => native.pinAction(id, cmd)
   async function load(next: PinInfo) {
     const pixels = await native.pinPixels(id)
@@ -59,6 +75,8 @@ export function PinnedImage({ id }: { id: number }) {
               Math.round(cmd.value * 100) +
               '%',
           )
+        if (cmd.op === 'through' && next.through)
+          setNotice(t('按住 Option / Alt 临时操作', 'Hold Option / Alt to interact'))
         if (cmd.op === 'copy') setNotice(t('已复制', 'Copied'))
       }
     } catch (e) {
@@ -90,6 +108,7 @@ export function PinnedImage({ id }: { id: number }) {
     }
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
+      if (info.locked || info.folded) return
       const delta = -(e.deltaY || e.deltaX)
       if (!delta) return
       const direction = e.deltaMode === 0 ? clamp(delta / 45, -1, 1) : Math.sign(delta)
@@ -111,6 +130,16 @@ export function PinnedImage({ id }: { id: number }) {
     }
   }, [info])
   if (info?.edit && image) return <Editor id={id} pin={{ image, edit: info.edit, finish }} />
+  function toggleMenu(x: number, y: number) {
+    setMenu(
+      menu
+        ? undefined
+        : {
+            left: clamp(x - 52, 4, innerWidth - 108),
+            top: clamp(y - 52, 4, Math.max(4, innerHeight - 108)),
+          },
+    )
+  }
   const actions = [
     ['edit', Pencil, t('二次标注', 'Annotate') + ' · ' + mod + '+E'],
     ['copy', Copy, t('复制', 'Copy') + ' · ' + mod + '+C'],
@@ -121,46 +150,101 @@ export function PinnedImage({ id }: { id: number }) {
       info?.top ? Pin : PinOff,
       info?.top ? t('取消置顶', 'Unpin') : t('置顶', 'Always on top'),
     ],
+    [
+      'fold',
+      info?.folded ? Expand : Minimize2,
+      info?.folded ? t('展开贴图', 'Expand') : t('折叠贴图', 'Collapse'),
+    ],
+    [
+      'lock',
+      info?.locked ? Lock : LockOpen,
+      info?.locked ? t('解锁贴图', 'Unlock') : t('锁定贴图', 'Lock'),
+    ],
+    [
+      'through',
+      info?.through ? MousePointer2 : MousePointer2Off,
+      info?.through
+        ? t('解除鼠标穿透', 'Disable click-through')
+        : t(
+            '鼠标穿透 · 按住 Option / Alt 临时操作',
+            'Click-through · Hold Option / Alt to interact',
+          ),
+    ],
     ['close', X, t('关闭贴图', 'Close pin') + ' · Esc'],
   ] as const
   return (
     <main
       className={'pin-view' + (menu ? ' menu-open' : '')}
+      onMouseEnter={() => {
+        if (info?.through && !pending.current) void run({ op: 'info' })
+      }}
       onContextMenu={(e) => {
         e.preventDefault()
-        setMenu(
-          menu
-            ? undefined
-            : {
-                left: clamp(e.clientX - 52, 4, innerWidth - 108),
-                top: clamp(e.clientY - 35, 4, innerHeight - 75),
-              },
-        )
+        toggleMenu(e.clientX, e.clientY)
       }}
     >
       <canvas
         ref={canvas}
         className="pin-image"
-        onPointerDown={(e) => {
-          if (e.button === 0) {
+        style={{ cursor: info?.locked ? 'default' : undefined }}
+        onMouseDown={(e) => {
+          if (e.button !== 0 || !info) return
+          if (menu) {
             setMenu(undefined)
-            void run({ op: 'drag' })
+            return
+          }
+          if (info.locked) return
+          const last = lastPress.current
+          if (
+            (e.detail === 2 || e.timeStamp - last.time < 350) &&
+            Math.hypot(e.screenX - last.x, e.screenY - last.y) < 5
+          ) {
+            last.time = -1000
+            void run({ op: 'fold' })
+          } else {
+            lastPress.current = { time: e.timeStamp, x: e.screenX, y: e.screenY }
+            void run({ op: 'drag', shift: e.shiftKey })
           }
         }}
       />
       {info && (
         <div role="toolbar" className="pin-actions" style={menu}>
           {actions.map(([op, Icon, label]) => (
-            <button
-              key={op}
-              data-action={op}
-              aria-label={label}
-              title={label}
-              aria-pressed={op === 'top' ? info.top : undefined}
-              onClick={() => run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })}
-            >
-              <Icon size={16} />
-            </button>
+            <span key={op} className="pin-action">
+              {op === 'close' && !menu && (
+                <button
+                  data-action="more"
+                  title={t('更多操作', 'More')}
+                  aria-label={t('更多操作', 'More')}
+                  onClick={(e) => toggleMenu(e.clientX, e.clientY)}
+                >
+                  <Ellipsis size={16} />
+                </button>
+              )}
+              <button
+                data-action={op}
+                disabled={
+                  (info.locked && ['edit', 'zoom', 'fold'].includes(op)) ||
+                  (info.folded && ['edit', 'zoom'].includes(op))
+                }
+                aria-label={label}
+                title={label}
+                aria-pressed={
+                  op === 'top'
+                    ? info.top
+                    : op === 'lock'
+                      ? info.locked
+                      : op === 'through'
+                        ? info.through
+                        : op === 'fold'
+                          ? info.folded
+                          : undefined
+                }
+                onClick={() => run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })}
+              >
+                <Icon size={16} />
+              </button>
+            </span>
           ))}
         </div>
       )}
