@@ -9,7 +9,8 @@ typedef void (*Receive)(void *, uint32_t, uint32_t, const uint8_t *, Region *, s
 // Called by a Rust blocking worker. Completion blocks own their results, never the Rust context.
 int gs_capture(void *context, Receive receive) {
     @autoreleasepool {
-        if (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess())
+        // Let the launcher open the same draggable guide as the permission button.
+        if (!CGPreflightScreenCaptureAccess())
             return 1;
         CGEventRef event = CGEventCreate(NULL);
         if (!event)

@@ -182,9 +182,6 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
 #[tauri::command]
 async fn begin(window: WebviewWindow, glow: bool) -> Result<()> {
     home(&window)?;
-    if cfg!(feature = "smoke-test") {
-        return Err("denied");
-    }
     let app = window.app_handle().clone();
     let source = Source::Screen;
     let state = app.state::<Desktop>();
@@ -205,11 +202,17 @@ async fn begin(window: WebviewWindow, glow: bool) -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(90));
             }
         }
-        let r = open_session(&app, source, glow);
-        if r.is_err() {
+        let result = if cfg!(feature = "smoke-test") {
+            Err("permission")
+        } else {
+            open_session(&app, source, glow)
+        };
+        // The permission guide follows System Settings only while it has focus.
+        // Don't bring the launcher to the front on the way there.
+        if !matches!(result, Ok(()) | Err("permission")) {
             show_home(&app)
         }
-        r
+        result
     };
     let result = task();
     state.starting.store(false, Ordering::SeqCst);
@@ -348,6 +351,11 @@ async fn export(
 async fn hotkey(window: WebviewWindow, key: String, state: State<'_, Desktop>) -> Result<()> {
     home(&window)?;
     if cfg!(feature = "smoke-test") {
+        // The launcher subscribes before registration. Exercise the same event without a real key.
+        #[cfg(target_os = "macos")]
+        window
+            .emit_to("main", "capture", ())
+            .map_err(|_| "window")?;
         return Err("denied");
     }
 
@@ -392,15 +400,22 @@ async fn load_failed(window: WebviewWindow, id: u64, state: State<'_, Desktop>) 
 }
 fn recording_permission(window: WebviewWindow, open_settings: bool) -> Result<&'static str> {
     home(&window)?;
+    #[cfg(feature = "smoke-test")]
     if cfg!(feature = "smoke-test") {
-        return if open_settings {
-            Err("denied")
-        } else {
-            Ok("required")
-        };
+        if open_settings {
+            smoke::GUIDE_REQUESTS.fetch_add(1, Ordering::SeqCst);
+            return Ok("guiding");
+        }
+        return Ok("required");
     }
     #[cfg(target_os = "macos")]
-    return platform::recording_permission(&window, open_settings);
+    {
+        let result = platform::recording_permission(&window, open_settings);
+        if open_settings && result.is_err() {
+            show_home(window.app_handle());
+        }
+        result
+    }
     #[cfg(not(target_os = "macos"))]
     Ok("unsupported")
 }

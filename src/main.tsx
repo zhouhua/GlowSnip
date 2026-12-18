@@ -54,8 +54,9 @@ function Home() {
     try {
       await native.start(localStorage.glow !== 'off')
     } catch (e) {
-      if (e === 'permission') void permission.refresh()
-      if (e !== 'busy') setFailure(e)
+      if (e === 'permission' && mac) {
+        await permission.open()
+      } else if (e !== 'busy') setFailure(e)
     } finally {
       running.current = false
       setBusy(false)

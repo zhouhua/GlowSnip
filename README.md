@@ -2,11 +2,11 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
-## 0.1.2 本地试用
+## 0.1.3 本地试用
 
 关闭主窗口后，macOS 点击程序坞图标，Windows 点击任务栏图标即可重新打开。也可从菜单栏或系统托盘选择「打开 GlowSnip」。使用「退出」完全结束进程。
 
-- macOS 用户可直接在主窗口点击「去授权」。将浮条中的 GlowSnip 图标拖入系统设置的屏幕录制列表，打开开关。已在列表中时直接检查开关即可。若系统要求重启，请退出并重新启动。浮条指向当前运行的应用包，开发模式下的裸程序没有可拖放的 .app。
+- macOS 用户可直接在主窗口点击「去授权」。尚未授权时，使用截图快捷键、菜单栏「截图」或「开始截图」也会打开相同的系统设置和悬浮条。将浮条中的 GlowSnip 图标拖入系统设置的屏幕录制列表，打开开关。已在列表中时直接检查开关即可。若系统要求重启，请退出并重新启动。浮条指向当前运行的应用包，开发模式下的裸程序没有可拖放的 .app。
 - 默认快捷键为 macOS ⌘⇧A / Windows Ctrl+Shift+A。点击主界面快捷键区域后，可以按下自定义组合或使用建议。保存成功后才替换原绑定。清除并保存可关闭全局快捷键。系统保留按键不一定能被录入或注册。
 - 选择「开始截图」或使用快捷键，冻结捕获时鼠标所在的单个显示器。
 - 指向窗口预览可见范围，滚轮切换候选，单击选中或直接拖动框选。窗口选取裁切当前屏幕可见内容，不会恢复被其他窗口遮住的像素。
@@ -30,10 +30,11 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 | `npm test` | 坐标、倍率、移动、缩放、面板避让、越界手势、标注变换及快捷键 |
 | `cargo test --manifest-path src-tauri/Cargo.toml --locked` | PNG、Skia 遮挡、撤销与会话隔离 |
 | `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings` | Rust 静态检查 |
+| `sh tests/check-permission.sh` | macOS 离线检查未授权时的捕获拦截、设置目标和拖放浮条生命周期 |
 | `npm run test:desktop` | 隐藏 WebView 验证前端输入、IPC、原生合成与退出 |
 | `npm run tauri build -- --bundles app` | 在 Mac 上构建应用包，位于 src-tauri/target/release/bundle/macos/ |
 
-测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次验证越界绘制、丢失松手消息、失焦中断、标注命中、移动、缩放、改色、微调、右键逐层退出、强制叠画、删除及撤销重做，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现两次 exact match 和一次 cancel released。
+测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。macOS 下先在隐藏主窗口模拟截图快捷键和缺少权限的响应，验证授权引导被调用一次，不打开真实系统设置。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次验证越界绘制、丢失松手消息、失焦中断、标注命中、移动、缩放、改色、微调、右键逐层退出、强制叠画、删除及撤销重做，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现两次 exact match 和一次 cancel released。
 
 ## 实现范围
 

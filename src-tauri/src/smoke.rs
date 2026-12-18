@@ -1,4 +1,6 @@
 use super::*;
+
+pub static GUIDE_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub static DIALOG_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -18,6 +20,21 @@ pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
             eprintln!("Fixture positioning failed");
             handle.exit(1);
             return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for _ in 0..100 {
+                if GUIDE_REQUESTS.load(Ordering::SeqCst) != 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if GUIDE_REQUESTS.load(Ordering::SeqCst) != 1 || _fixture.is_visible().unwrap_or(true) {
+                eprintln!("Hidden shortcut did not request exactly one permission guide");
+                handle.exit(1);
+                return;
+            }
+            println!("Hidden shortcut → missing permission → guide: true");
         }
         if let Err(e) = open_session(&handle, Source::Grid, true) {
             eprintln!("Fixture startup failed: {e}");
@@ -52,12 +69,24 @@ pub fn verify(
         decoded.dimensions()
     );
     let app = window.app_handle().clone();
+    // Window destruction is asynchronous. Do not create the next WebView while
+    // the previous one is still committing its final layers.
+    let (closed, wait_closed) = std::sync::mpsc::channel();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = closed.send(());
+        }
+    });
     finish(window, id, state, false)?;
     if !ok || id > 2 {
         app.exit(1)
     } else {
         std::thread::spawn(move || {
-            if open_session(&app, Source::Grid, id == 2).is_err() {
+            if wait_closed
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .is_err()
+                || open_session(&app, Source::Grid, id == 2).is_err()
+            {
                 app.exit(1)
             }
         });
