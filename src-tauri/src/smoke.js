@@ -59,12 +59,52 @@ let checkpoint = 0
       document.querySelector('.complete') &&
       document.querySelector(reverse ? '.spot.plain' : '.spot.glow'),
   )
-  if (!location.search.endsWith('=3')) {
+  if (location.search.endsWith('=1') || reverse) {
     document.querySelector('.complete').click()
     return
   }
   const wait = () => new Promise((resolve) => setTimeout(resolve, 55))
   const tool = (kind) => document.querySelector('[data-tool="' + kind + '"]').click()
+  if (location.search.endsWith('=3')) {
+    const ctx = document.querySelector('.pixels').getContext('2d')
+    const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(',')
+    const draw = async (start, end, count) => {
+      pointer('pointerdown', start)
+      pointer('pointermove', end)
+      pointer('pointerup', end)
+      await waitFor(
+        () =>
+          document.querySelector('.toolbar') &&
+          document.querySelectorAll('.object').length === count,
+      )
+    }
+    const pick = async (selector) => {
+      document.querySelector(selector).click()
+      await waitFor(() => document.querySelector(selector + '[aria-pressed=true]'))
+    }
+    tool('mosaic')
+    await waitFor(() => document.querySelector('[data-mask=mosaic]'))
+    await draw([336, 248], [240, 200], 1)
+    if (pixel(240, 200) !== '47,101,132,255' || pixel(263, 223) !== '47,101,132,255')
+      throw Error('Mosaic preview')
+    await pick('[data-mask=blur]')
+    await pick('[data-level="0"]')
+    await draw([390, 210], [450, 278], 2)
+    if (pixel(390, 210) !== '177,26,129,255') throw Error('Blur preview')
+    await draw([470, 290], [530, 330], 3)
+    pointer('pointerdown', [495, 305])
+    pointer('pointerup', [495, 305])
+    await waitFor(() => document.querySelector('.remove-mark'))
+    await pick('[data-mask=cover]')
+    if (pixel(470, 290) !== '26,29,44,255') throw Error('Cover preview')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true }))
+    await waitFor(() => document.querySelectorAll('.object[data-kind=blur]').length === 2)
+    if (pixel(470, 290) === '26,29,44,255') throw Error('Undo cover')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: true }))
+    await waitFor(() => document.querySelector('.object[data-kind=cover]'))
+    document.querySelector('.complete').click()
+    return
+  }
   tool('box')
   await waitFor(() => document.querySelector('[data-tool=box][aria-pressed=true]'))
   pointer('pointerdown', [245, 195])

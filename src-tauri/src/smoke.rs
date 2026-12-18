@@ -59,7 +59,10 @@ pub fn verify(
     let decoded = image::load_from_memory(&bytes)
         .map_err(|_| "encode")?
         .into_rgba8();
-    let expected = session::calibration();
+    let mut expected = session::calibration();
+    if id == 3 {
+        reference_masks(&mut expected);
+    }
     let ok = decoded.dimensions() == (400, 200)
         && decoded
             .enumerate_pixels()
@@ -78,18 +81,64 @@ pub fn verify(
         }
     });
     finish(window, id, state, false)?;
-    if !ok || id > 2 {
+    if !ok || id > 3 {
         app.exit(1)
     } else {
         std::thread::spawn(move || {
             if wait_closed
                 .recv_timeout(std::time::Duration::from_secs(3))
                 .is_err()
-                || open_session(&app, Source::Grid, id == 2).is_err()
+                || open_session(&app, Source::Grid, id >= 2).is_err()
             {
                 app.exit(1)
             }
         });
     }
     Ok(())
+}
+
+// Independent, intentionally slow reference for the three masks in smoke.js.
+fn reference_masks(frame: &mut image::RgbaImage) {
+    let original = frame.clone();
+    let mean = |pixels: Vec<image::Rgba<u8>>| {
+        let n = pixels.len() as f64;
+        image::Rgba(std::array::from_fn(|c| {
+            (pixels.iter().map(|p| f64::from(p[c])).sum::<f64>() / n).round() as u8
+        }))
+    };
+    for y in (200..248).step_by(24) {
+        for x in (240..336).step_by(24) {
+            let mut tile = Vec::new();
+            for j in y..y + 24 {
+                for i in x..x + 24 {
+                    tile.push(*original.get_pixel(i, j));
+                }
+            }
+            let color = mean(tile);
+            for j in y..y + 24 {
+                for i in x..x + 24 {
+                    frame.put_pixel(i, j, color);
+                }
+            }
+        }
+    }
+    for y in 210..278 {
+        for x in 390..450 {
+            let rows = ((y - 8).max(210)..=(y + 8).min(277))
+                .map(|j| {
+                    mean(
+                        ((x - 8).max(390)..=(x + 8).min(449))
+                            .map(|i| *original.get_pixel(i, j))
+                            .collect(),
+                    )
+                })
+                .collect();
+            frame.put_pixel(x, y, mean(rows));
+        }
+    }
+    for y in 290..330 {
+        for x in 470..530 {
+            frame.put_pixel(x, y, image::Rgba([26, 29, 44, 255]));
+        }
+    }
 }

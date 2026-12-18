@@ -630,3 +630,8 @@ dialog .primary {
 .properties .remove-mark {
   color: #e0464e;
 }
+.properties .strength {
+  width: 48px;
+  font-size: 13px;
+  font-weight: 500;
+}

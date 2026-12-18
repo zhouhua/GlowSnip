@@ -2,6 +2,7 @@ import {
   cloneElement,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointer,
@@ -14,7 +15,7 @@ import {
   Pencil,
   Redo2,
   RectangleHorizontal,
-  Square,
+  Grid2X2,
   Trash2,
   Undo2,
   X,
@@ -35,6 +36,8 @@ import {
 } from './geometry'
 import { errorText, mod, t } from './strings'
 
+import { clipped, isMask, previewMasks, type Mask } from './redaction'
+import { MaskTools, strength } from './MaskTools'
 import { anchors, bounds, transform } from './markEditing'
 import { extend, movement, type Gesture } from './gesture'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
@@ -44,7 +47,7 @@ const tools = [
   ['ellipse', Circle, t('椭圆', 'Ellipse')],
   ['arrow', ArrowUpRight, t('箭头', 'Arrow')],
   ['pen', Pencil, t('画笔', 'Pen')],
-  ['cover', Square, t('实色遮挡', 'Redact')],
+  ['mosaic', Grid2X2, t('马赛克、模糊和实色遮挡', 'Mosaic, blur and solid cover')],
 ] as const
 function shape(m: Mark) {
   const [x, y] = m.points[0],
@@ -62,7 +65,9 @@ function shape(m: Mark) {
     case 'box':
       return <rect {...style} {...dim} />
     case 'cover':
-      return <rect fill={color} {...dim} />
+    case 'mosaic':
+    case 'blur':
+      return <rect fill="transparent" {...dim} />
     case 'ellipse':
       return <ellipse {...style} cx={r.x + r.w / 2} cy={r.y + r.h / 2} rx={r.w / 2} ry={r.h / 2} />
     case 'pen': {
@@ -171,6 +176,9 @@ export function Editor({ id }: { id: number }) {
   const active = useRef<Gesture | undefined>(undefined)
   const [drag, setDrag] = useState<Gesture>()
   const [tool, setTool] = useState<Tool>()
+  const [maskKind, setMaskKind] = useState<Mask>('mosaic')
+  const [levels, setLevels] = useState({ mosaic: 1, blur: 1 })
+  const [coverColor, setCoverColor] = useState(palette[5])
   const [focus, setFocus] = useState<number>()
   const current = focus === undefined ? undefined : data.marks[focus]
   const mode = current?.tool ?? tool
@@ -179,6 +187,7 @@ export function Editor({ id }: { id: number }) {
   const [glow, setGlow] = useState(true)
   const [error, setError] = useState('')
   const canvas = useRef<HTMLCanvasElement>(null)
+  const source = useRef<ImageData | null>(null)
   const locked = useRef(false)
   const [width, height] = size
   const view = meta
@@ -209,9 +218,8 @@ export function Editor({ id }: { id: number }) {
       const base = canvas.current!
       base.width = details.width
       base.height = details.height
-      base
-        .getContext('2d')!
-        .putImageData(new ImageData(new Uint8ClampedArray(raw), base.width, base.height), 0, 0)
+      source.current = new ImageData(new Uint8ClampedArray(raw), base.width, base.height)
+      base.getContext('2d')!.putImageData(source.current, 0, 0)
       setMeta(details)
       setGlow(details.glow)
       await native.reveal(id)
@@ -221,6 +229,52 @@ export function Editor({ id }: { id: number }) {
     ready().catch(() => native.loadFailed(id))
     return () => window.removeEventListener('resize', measure)
   }, [id])
+
+  const pendingMask = isMask(drag?.mark?.tool) ? drag?.mark : undefined
+  const pendingIndex = pendingMask ? drag?.editing?.index : undefined
+  const masks = useMemo(() => {
+    const marks = data.marks.filter((m) => isMask(m.tool))
+    if (!pendingMask) return marks
+    if (pendingIndex === undefined) return [...marks, pendingMask]
+    return marks.map((m) => (m === data.marks[pendingIndex] ? pendingMask : m))
+  }, [data.marks, pendingMask, pendingIndex])
+  const draggingMasks = !!(pendingMask || draft)
+  useLayoutEffect(() => {
+    if (!source.current || !canvas.current || !selected || !masks.length) return
+    return previewMasks(
+      canvas.current.getContext('2d')!,
+      source.current,
+      selected,
+      masks,
+      draggingMasks,
+    )
+  }, [masks, selected, draggingMasks])
+
+  // The hit order matches the exported image: filters, solid covers, then annotations.
+  const layers = useMemo(() => {
+    const rank = (m: Mark) => (m.tool === 'cover' ? 1 : isMask(m.tool) ? 0 : 2)
+    return data.marks
+      .map((mark, index) => ({ mark, index }))
+      .sort((a, b) => rank(a.mark) - rank(b.mark))
+  }, [data.marks])
+  function maskWeight(kind: Mask) {
+    return kind === 'cover' ? 2 : strength(kind, levels[kind], sx)
+  }
+  function chooseMask(kind: Mask, level?: number) {
+    if (current && focus !== undefined && isMask(current.tool)) {
+      if (current.tool === kind && level === undefined) return
+      const mark = {
+        ...current,
+        tool: kind,
+        weight: level === undefined ? maskWeight(kind) : strength(kind, level, sx),
+      }
+      void apply({ op: 'replace', value: { index: focus, mark } })
+    } else {
+      if (level !== undefined && kind !== 'cover') setLevels({ ...levels, [kind]: level })
+      setTool(kind)
+      setMaskKind(kind)
+    }
+  }
 
   async function apply(action: Action) {
     if (locked.current) return
@@ -251,6 +305,7 @@ export function Editor({ id }: { id: number }) {
         'weight' in style ? { weight: Math.max(1, Math.round(style.weight * sx)) } : style
       void apply({ op: 'replace', value: { index: focus, mark: { ...current, ...patch } } })
     } else if ('weight' in style) setWeight(style.weight)
+    else if (tool === 'cover') setCoverColor(style.color)
     else setColor(style.color)
   }
   async function output(save: boolean) {
@@ -284,7 +339,12 @@ export function Editor({ id }: { id: number }) {
     setFocus(editing?.index)
     const mark =
       tool && origin && !side && !editing
-        ? { tool, color, weight: Math.max(1, Math.round(weight * sx)), points: [p, p] }
+        ? {
+            tool,
+            color: isMask(tool) ? coverColor : color,
+            weight: isMask(tool) ? maskWeight(tool) : Math.max(1, Math.round(weight * sx)),
+            points: [p, p],
+          }
         : undefined
     e.preventDefault()
     try {
@@ -457,6 +517,18 @@ export function Editor({ id }: { id: number }) {
     return () => window.removeEventListener('keydown', keys)
   })
   const point = cursor && meta ? project(...cursor) : undefined
+  // At a crop edge the lens could otherwise reveal the portion of a mask outside the crop.
+  const lensTouchesMask =
+    point &&
+    drag?.side &&
+    masks.some((m) =>
+      clipped(m, {
+        x: point[0] - 8,
+        y: point[1] - 8,
+        w: 16,
+        h: 16,
+      }),
+    )
   return (
     <div
       className="editor"
@@ -518,13 +590,13 @@ export function Editor({ id }: { id: number }) {
                   height={data.region.h}
                 />
               )}
-              {data.marks.map((m, i) => {
+              {layers.map(({ mark: m, index: i }) => {
                 const value = drag?.editing?.index === i && drag.mark ? drag.mark : m
                 const visible = shape(value)
                 return (
-                  <g key={i} data-mark={i} className="object">
+                  <g key={i} data-mark={i} className="object" data-kind={m.tool}>
                     {visible}
-                    {m.tool !== 'cover' &&
+                    {!isMask(m.tool) &&
                       cloneElement(visible, {
                         className: 'hit-area',
                         strokeWidth: value.weight + 8 * sx,
@@ -573,13 +645,18 @@ export function Editor({ id }: { id: number }) {
           </div>
         )}
       </div>
-      {meta && point && cursor && canvas.current && (!data.region || drag?.side) && (
-        <Magnifier
-          cursor={cursor}
-          point={[Math.min(point[0], meta.width - 1), Math.min(point[1], meta.height - 1)]}
-          base={canvas.current}
-        />
-      )}
+      {meta &&
+        point &&
+        cursor &&
+        canvas.current &&
+        !lensTouchesMask &&
+        (!data.region || drag?.side) && (
+          <Magnifier
+            cursor={cursor}
+            point={[Math.min(point[0], meta.width - 1), Math.min(point[1], meta.height - 1)]}
+            base={canvas.current}
+          />
+        )}
       {meta && !data.region && !drag && (
         <div className="hint">
           {meta.source === 'screen'
@@ -596,14 +673,14 @@ export function Editor({ id }: { id: number }) {
               data-tool={kind}
               title={title}
               aria-label={title}
-              aria-pressed={mode === kind}
+              aria-pressed={kind === 'mosaic' ? isMask(mode) : mode === kind}
               onClick={() => {
                 setFocus(undefined)
-                setTool(!current && tool === kind ? undefined : kind)
-                if (kind === 'cover') setColor(palette[5])
+                const next = kind === 'mosaic' ? maskKind : kind
+                setTool(!current && tool === next ? undefined : next)
               }}
             >
-              <Icon fill={kind === 'cover' ? 'currentColor' : 'none'} />
+              <Icon />
             </button>
           ))}
           <b />
@@ -633,7 +710,15 @@ export function Editor({ id }: { id: number }) {
           </button>
           {mode && (
             <div className="properties" style={{ top: bar.panelTop }}>
-              {mode !== 'cover' && (
+              {isMask(mode) ? (
+                <MaskTools
+                  kind={mode}
+                  scale={sx}
+                  weight={current?.weight ?? maskWeight(mode)}
+                  select={chooseMask}
+                  adjust={(level) => chooseMask(mode, level)}
+                />
+              ) : (
                 <>
                   {[2, 3, 6].map((n) => (
                     <button
@@ -648,16 +733,18 @@ export function Editor({ id }: { id: number }) {
                   <b />
                 </>
               )}
-              {palette.map((n) => (
-                <button
-                  key={n}
-                  title={hex(n)}
-                  aria-pressed={n === (current?.color ?? color)}
-                  onClick={() => changeStyle({ color: n })}
-                >
-                  <i style={{ background: hex(n) }} />
-                </button>
-              ))}
+              {mode !== 'mosaic' &&
+                mode !== 'blur' &&
+                palette.map((n) => (
+                  <button
+                    key={n}
+                    title={hex(n)}
+                    aria-pressed={n === (current?.color ?? (mode === 'cover' ? coverColor : color))}
+                    onClick={() => changeStyle({ color: n })}
+                  >
+                    <i style={{ background: hex(n) }} />
+                  </button>
+                ))}
               {focus !== undefined && (
                 <>
                   <b />

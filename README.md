@@ -2,7 +2,7 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
-## 0.1.3 本地试用
+## 0.1.4 本地试用
 
 关闭主窗口后，macOS 点击程序坞图标，Windows 点击任务栏图标即可重新打开。也可从菜单栏或系统托盘选择「打开 GlowSnip」。使用「退出」完全结束进程。
 
@@ -11,8 +11,10 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 - 选择「开始截图」或使用快捷键，冻结捕获时鼠标所在的单个显示器。
 - 指向窗口预览可见范围，滚轮切换候选，单击选中或直接拖动框选。窗口选取裁切当前屏幕可见内容，不会恢复被其他窗口遮住的像素。
 - 拖动选区移动，八个控制柄缩放，方向键移动一实际像素，按住 Shift 移动十像素。G 临时切换流光，主窗口的流光开关会保存偏好。
-- 支持矩形、椭圆、箭头、画笔、实色遮挡。按住鼠标越界再返回时，形状保持原起点，画笔在边界断开，整笔仍可一次撤销。选择工具后可连续绘制。按住 Option / Alt 可以在旧标注上强制画新标注。
-- 单击标注的线条或实色遮挡选中对象，重叠时优先选中上层。拖动移动，拖控制点缩放或改变箭头端点。方向键微调当前对象，Shift 加速。下方可改色、调整线宽或删除。Delete / Backspace 也可删除。每次拖动只记一步撤销。
+- 支持矩形、椭圆、箭头、画笔、马赛克、模糊、实色遮挡。按住鼠标越界再返回时，形状保持原起点，画笔在边界断开，整笔仍可一次撤销。选择工具后可连续绘制。按住 Option / Alt 可以在旧标注上强制画新标注。
+- 点击工具栏的四格图标，选择马赛克、模糊或实色遮挡后拖出矩形。前两种可选弱、中、强，实色可选颜色。单击已画的遮挡区域可切换方式。大范围拖动时使用低分辨率预览，松手后按原始像素重算。调整选区时，放大镜接近遮挡边界会暂时隐藏。
+- 敏感信息建议用实色遮挡。马赛克和模糊可能仍能辨认内容。导出前先移除实色覆盖范围内的原像素，再依次计算马赛克和模糊，最后重绘实色区域并叠加普通标注。复制和 PNG 都只包含最终像素。
+- 单击标注的线条或遮挡区域选中对象，重叠时优先选中上层。拖动移动，拖控制点缩放或改变箭头端点。方向键微调当前对象，Shift 加速。下方可改色、调整线宽或删除。Delete / Backspace 也可删除。每次拖动只记一步撤销。
 - 右键一次只退出当前层，依次为对象编辑、绘制工具、整次截图。没有激活工具时，退出对象编辑后直接回到选区。Esc 直接丢弃整次截图。
 - ⌘/Ctrl+A 全选，⌘/Ctrl+Z 撤销，⌘/Ctrl+Shift+Z 重做。Enter、⌘/Ctrl+C、双击空白选区或完成按钮复制，⌘/Ctrl+S 另存 PNG。取消保存对话框后可继续编辑。
 
@@ -28,13 +30,13 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 | `npm run tauri dev` | 运行桌面应用。单独运行 `npm run dev` 只提供前端预览 |
 | `npm run build` | TypeScript 检查和 Vite 打包 |
 | `npm test` | 坐标、倍率、移动、缩放、面板避让、越界手势、标注变换及快捷键 |
-| `cargo test --manifest-path src-tauri/Cargo.toml --locked` | PNG、Skia 遮挡、撤销与会话隔离 |
+| `cargo test --manifest-path src-tauri/Cargo.toml --locked` | PNG、遮挡合成、裁切边界、撤销与会话隔离 |
 | `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings` | Rust 静态检查 |
 | `sh tests/check-permission.sh` | macOS 离线检查未授权时的捕获拦截、设置目标和拖放浮条生命周期 |
 | `npm run test:desktop` | 隐藏 WebView 验证前端输入、IPC、原生合成与退出 |
 | `npm run tauri build -- --bundles app` | 在 Mac 上构建应用包，位于 src-tauri/target/release/bundle/macos/ |
 
-测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。macOS 下先在隐藏主窗口模拟截图快捷键和缺少权限的响应，验证授权引导被调用一次，不打开真实系统设置。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次验证越界绘制、丢失松手消息、失焦中断、标注命中、移动、缩放、改色、微调、右键逐层退出、强制叠画、删除及撤销重做，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现两次 exact match 和一次 cancel released。
+测试专用的 `smoke-test` 特性会屏蔽真实热键、捕获、保存面板和剪贴板，不用于分发。macOS 下先在隐藏主窗口模拟截图快捷键和缺少权限的响应，验证授权引导被调用一次，不打开真实系统设置。测试图由 `src-tauri/src/session.rs` 生成。按 2× 映射到 800 × 600 视口，从逻辑 (100,80) 到 (300,180)，分别正向开光和反向关光，检查两份 400 × 200 PNG 的每一个像素，输出至 `artifacts/checks/`。第三次绘制三种遮挡，检查预览采样和导出 PNG 的全部像素。第四次验证越界绘制、丢失松手消息、失焦中断、标注命中、移动、缩放、改色、微调、右键逐层退出、强制叠画、删除及撤销重做，再模拟关闭保存面板并按 Esc，验证会话释放。验收日志应同时出现三次 exact match 和一次 cancel released。
 
 ## 实现范围
 

@@ -30,6 +30,8 @@ pub enum Tool {
     Box,
     Ellipse,
     Cover,
+    Mosaic,
+    Blur,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -47,6 +49,7 @@ impl Mark {
         self.color <= 0xffffff
             && (1..=96).contains(&self.weight)
             && (2..=32768).contains(&self.points.len())
+            && (!matches!(self.tool, Tool::Mosaic | Tool::Blur) || self.weight >= 2)
             && match (self.tool, self.points.as_slice()) {
                 (Tool::Pen, _) => true,
                 (Tool::Arrow, [a, b]) => self.breaks.is_empty() && a != b,
@@ -152,7 +155,7 @@ impl Session {
                     }
                     Action::Replace { index, mark } if s.region.is_some() && mark.valid(w, h) => {
                         let old = s.marks.get(index).ok_or("invalid")?;
-                        if old.tool != mark.tool
+                        if (old.tool != mark.tool && !(old.tool.is_mask() && mark.tool.is_mask()))
                             || old.breaks != mark.breaks
                             || old.points.len() != mark.points.len()
                         {
@@ -182,6 +185,10 @@ impl Session {
         let r = self.edit.region.ok_or("empty")?;
         let mut out = image::imageops::crop_imm(&self.image, r.x, r.y, r.w, r.h).to_image();
         if self.edit.marks.is_empty() {
+            return Ok(out);
+        }
+        crate::redaction::flatten(&mut out, r, &self.edit.marks);
+        if self.edit.marks.iter().all(|m| m.tool.is_mask()) {
             return Ok(out);
         }
         let info = ImageInfo::new(
@@ -220,10 +227,7 @@ impl Session {
                     Tool::Ellipse => {
                         canvas.draw_oval(rect, &paint);
                     }
-                    Tool::Cover => {
-                        paint.set_style(PaintStyle::Fill).set_anti_alias(false);
-                        canvas.draw_rect(rect, &paint);
-                    }
+                    Tool::Cover | Tool::Mosaic | Tool::Blur => continue,
                     Tool::Pen => {
                         for (i, pair) in m.points.windows(2).enumerate() {
                             if m.breaks.binary_search(&(i + 1)).is_ok() {
