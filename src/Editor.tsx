@@ -11,12 +11,14 @@ import {
   ArrowUpRight,
   Check,
   Circle,
+  CornerDownLeft,
   Download,
   Pencil,
   Redo2,
   RectangleHorizontal,
   Grid2X2,
   Trash2,
+  Type,
   Undo2,
   X,
 } from 'lucide-react'
@@ -37,16 +39,18 @@ import {
 import { errorText, mod, t } from './strings'
 
 import { clipped, isMask, previewMasks, type Mask } from './redaction'
+import { TextInput, TextTools } from './TextTools'
+import { fromMark, hex, textMark, type TextDraft, type TextStyle } from './text'
 import { MaskTools, strength } from './MaskTools'
 import { anchors, bounds, transform } from './markEditing'
 import { extend, movement, type Gesture } from './gesture'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
-const hex = (c: number) => '#' + c.toString(16).padStart(6, '0')
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
   ['ellipse', Circle, t('椭圆', 'Ellipse')],
   ['arrow', ArrowUpRight, t('箭头', 'Arrow')],
   ['pen', Pencil, t('画笔', 'Pen')],
+  ['text', Type, t('文字', 'Text')],
   ['mosaic', Grid2X2, t('马赛克、模糊和实色遮挡', 'Mosaic, blur and solid cover')],
 ] as const
 function shape(m: Mark) {
@@ -62,6 +66,14 @@ function shape(m: Mark) {
   }
   const dim = { x: r.x, y: r.y, width: r.w, height: r.h }
   switch (m.tool) {
+    case 'text':
+      return (
+        <image
+          {...dim}
+          href={'data:image/png;base64,' + m.text!.raster}
+          preserveAspectRatio="none"
+        />
+      )
     case 'box':
       return <rect {...style} {...dim} />
     case 'cover':
@@ -181,7 +193,16 @@ export function Editor({ id }: { id: number }) {
   const [coverColor, setCoverColor] = useState(palette[5])
   const [focus, setFocus] = useState<number>()
   const current = focus === undefined ? undefined : data.marks[focus]
-  const mode = current?.tool ?? tool
+  const [writing, setWriting] = useState<TextDraft>()
+  const [textStyle, setTextStyle] = useState<TextStyle>({
+    size: 20,
+    bold: false,
+    color: palette[0],
+    background: null,
+  })
+  const input = useRef<HTMLTextAreaElement>(null)
+  const composing = useRef(false)
+  const mode = writing ? 'text' : (current?.tool ?? tool)
   const [weight, setWeight] = useState(3)
   const [color, setColor] = useState(palette[0])
   const [glow, setGlow] = useState(true)
@@ -195,6 +216,8 @@ export function Editor({ id }: { id: number }) {
     : { x: 0, y: 0, w: 1, h: 1 }
   const sx = (meta?.width ?? 1) / view.w,
     sy = (meta?.height ?? 1) / view.h
+  const selectedText =
+    current?.text && focus !== undefined ? fromMark(current, focus, sx) : undefined
   const selected = draft ?? data.region ?? hover
   const rect = selected
     ? {
@@ -288,6 +311,7 @@ export function Editor({ id }: { id: number }) {
         setTool(undefined)
         setHover(undefined)
       }
+      return next
     } catch (e) {
       if (e !== 'empty')
         setError(
@@ -298,6 +322,62 @@ export function Editor({ id }: { id: number }) {
       setDrag(undefined)
       locked.current = false
     }
+  }
+  function discardText() {
+    composing.current = false
+    setWriting(undefined)
+    setFocus(undefined)
+    setError('')
+  }
+  async function saveText(d: TextDraft) {
+    if (!data.region || locked.current || composing.current) return
+    if (!d.value.trim()) {
+      if (d.index === undefined) return data
+      return apply({ op: 'delete', value: d.index })
+    }
+    // Confirming unchanged text must not reflow a mark partly outside a new crop.
+    if (
+      d.index !== undefined &&
+      selectedText &&
+      d.value === selectedText.value &&
+      d.size === selectedText.size &&
+      d.color === selectedText.color &&
+      d.bold === selectedText.bold &&
+      d.background === selectedText.background
+    )
+      return data
+    const mark = textMark(d, data.region, sx)
+    if (!mark) {
+      setError(
+        t(
+          '文字放不下，请减小字号或缩短内容。',
+          'Text does not fit. Reduce the font size or shorten the text.',
+        ),
+      )
+      input.current?.focus()
+      return
+    }
+    return apply(
+      d.index === undefined
+        ? { op: 'draw', value: mark }
+        : { op: 'replace', value: { index: d.index, mark } },
+    )
+  }
+  async function finishText() {
+    if (!writing) return data
+    const next = await saveText(writing)
+    if (next) discardText()
+    return next
+  }
+  function styleText(patch: Partial<TextStyle>) {
+    if (writing) {
+      setWriting({ ...writing, ...patch })
+      if (writing.index === undefined) setTextStyle({ ...textStyle, ...patch })
+      setError('')
+      input.current?.focus()
+    } else if (selectedText) {
+      void saveText({ ...selectedText, ...patch })
+    } else setTextStyle({ ...textStyle, ...patch })
   }
   function changeStyle(style: { color: number } | { weight: number }) {
     if (current && focus !== undefined) {
@@ -310,10 +390,12 @@ export function Editor({ id }: { id: number }) {
   }
   async function output(save: boolean) {
     if (!data.region || active.current || locked.current) return
+    const next = writing ? await finishText() : data
+    if (!next) return
     locked.current = true
     setError('')
     try {
-      await native.export(id, data.revision, save)
+      await native.export(id, next.revision, save)
     } catch (e) {
       if (e !== 'dismissed') setError(errorText(e))
     } finally {
@@ -325,6 +407,11 @@ export function Editor({ id }: { id: number }) {
   }
   function start(e: ReactPointer<HTMLDivElement>) {
     if (e.button !== 0 || !meta || locked.current || active.current) return
+    if (writing) {
+      e.preventDefault()
+      void finishText()
+      return
+    }
     const p = project(e.clientX, e.clientY)
     const target = e.target as HTMLElement | SVGElement
     const side = target.dataset.side ?? ''
@@ -337,6 +424,12 @@ export function Editor({ id }: { id: number }) {
     if (!side && !contains(view, [e.clientX, e.clientY])) return
     if (origin && !side && !contains(origin, p)) return
     setFocus(editing?.index)
+    if (tool === 'text' && origin && !side && !editing) {
+      e.preventDefault()
+      setError('')
+      setWriting({ ...textStyle, at: p, value: '' })
+      return
+    }
     const mark =
       tool && origin && !side && !editing
         ? {
@@ -470,9 +563,20 @@ export function Editor({ id }: { id: number }) {
   }, [])
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (e.isComposing || !meta) return
+      if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
       const k = e.key.toLowerCase(),
         cmd = e.ctrlKey || e.metaKey
+      if (writing) {
+        if (k === 'escape') {
+          e.preventDefault()
+          discardText()
+        } else if (cmd && k === 'enter') {
+          e.preventDefault()
+          void finishText()
+        } else if (cmd && k === 's') e.preventDefault()
+        return
+      }
+      if (e.target instanceof HTMLSelectElement && k !== 'escape') return
       if (k === 'escape') {
         e.preventDefault()
         close()
@@ -481,7 +585,7 @@ export function Editor({ id }: { id: number }) {
       if (drag || locked.current) return
       if (k === 'enter' || (cmd && ['c', 's'].includes(k))) {
         e.preventDefault()
-        void output(k === 's')
+        if (!e.repeat) void output(k === 's')
         return
       }
       if (k === 'g' && !cmd) setGlow(!glow)
@@ -534,7 +638,9 @@ export function Editor({ id }: { id: number }) {
       className="editor"
       onContextMenu={(e) => {
         e.preventDefault()
-        if (focus !== undefined || active.current?.editing) {
+        if (writing) {
+          if (!composing.current) discardText()
+        } else if (focus !== undefined || active.current?.editing) {
           abortDrag()
           setFocus(undefined)
         } else if (tool) {
@@ -549,6 +655,18 @@ export function Editor({ id }: { id: number }) {
         onPointerMove={hoverAt}
         onDragStart={(e) => e.preventDefault()}
         onDoubleClick={(e) => {
+          if (writing || locked.current) return
+          const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-kind=text]')
+          if (hit && !e.altKey) {
+            const index = Number(hit.getAttribute('data-mark'))
+            const mark = data.marks[index]
+            if (mark?.text) {
+              setFocus(index)
+              setError('')
+              setWriting(fromMark(mark, index, sx))
+            }
+            return
+          }
           if (
             !tool &&
             focus === undefined &&
@@ -591,12 +709,14 @@ export function Editor({ id }: { id: number }) {
                 />
               )}
               {layers.map(({ mark: m, index: i }) => {
+                if (writing?.index === i) return null
                 const value = drag?.editing?.index === i && drag.mark ? drag.mark : m
                 const visible = shape(value)
                 return (
                   <g key={i} data-mark={i} className="object" data-kind={m.tool}>
                     {visible}
-                    {!isMask(m.tool) &&
+                    {m.tool !== 'text' &&
+                      !isMask(m.tool) &&
                       cloneElement(visible, {
                         className: 'hit-area',
                         strokeWidth: value.weight + 8 * sx,
@@ -605,7 +725,7 @@ export function Editor({ id }: { id: number }) {
                 )
               })}
               {drag?.mark && !drag.editing && shape(drag.mark)}
-              {current && focus !== undefined && (
+              {!writing && current && focus !== undefined && (
                 <MarkControls
                   mark={drag?.editing && drag.mark ? drag.mark : current}
                   index={focus}
@@ -634,6 +754,7 @@ export function Editor({ id }: { id: number }) {
             </span>
             {!hideTools &&
               !current &&
+              !writing &&
               ['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w'].map((side) => (
                 <i
                   key={side}
@@ -665,6 +786,29 @@ export function Editor({ id }: { id: number }) {
           　 {mod}+A {t('全选', 'All')}　 Esc {t('退出', 'Exit')}
         </div>
       )}
+      {writing && data.region && (
+        <div
+          onCompositionStart={() => {
+            composing.current = true
+          }}
+          onCompositionEnd={() => {
+            composing.current = false
+          }}
+        >
+          <TextInput
+            input={input}
+            draft={writing}
+            crop={data.region}
+            view={view}
+            scale={sx}
+            scaleY={sy}
+            change={(value) => {
+              setWriting({ ...writing, value })
+              setError('')
+            }}
+          />
+        </div>
+      )}
       {!hideTools && bar && (
         <div className="toolbar" style={{ left: bar.left, top: bar.top }}>
           {tools.map(([kind, Icon, title]) => (
@@ -674,7 +818,8 @@ export function Editor({ id }: { id: number }) {
               title={title}
               aria-label={title}
               aria-pressed={kind === 'mosaic' ? isMask(mode) : mode === kind}
-              onClick={() => {
+              onClick={async () => {
+                if (writing && !(await finishText())) return
                 setFocus(undefined)
                 const next = kind === 'mosaic' ? maskKind : kind
                 setTool(!current && tool === next ? undefined : next)
@@ -684,11 +829,15 @@ export function Editor({ id }: { id: number }) {
             </button>
           ))}
           <b />
-          <button title={t('撤销', 'Undo')} onClick={() => apply({ op: 'undo' })}>
+          <button
+            disabled={!!writing}
+            title={t('撤销', 'Undo')}
+            onClick={() => apply({ op: 'undo' })}
+          >
             <Undo2 />
           </button>
           <button
-            disabled={!data.redo}
+            disabled={!!writing || !data.redo}
             title={t('重做', 'Redo')}
             onClick={() => apply({ op: 'redo' })}
           >
@@ -709,8 +858,20 @@ export function Editor({ id }: { id: number }) {
             <Check />
           </button>
           {mode && (
-            <div className="properties" style={{ top: bar.panelTop }}>
-              {isMask(mode) ? (
+            <div
+              className={'properties' + (mode === 'text' ? ' text-properties' : '')}
+              style={{ top: bar.panelTop }}
+              onMouseDown={(e) => {
+                if (writing && !(e.target instanceof HTMLSelectElement)) e.preventDefault()
+              }}
+            >
+              {mode === 'text' ? (
+                <TextTools
+                  style={writing ?? selectedText ?? textStyle}
+                  palette={palette}
+                  change={styleText}
+                />
+              ) : isMask(mode) ? (
                 <MaskTools
                   kind={mode}
                   scale={sx}
@@ -733,7 +894,8 @@ export function Editor({ id }: { id: number }) {
                   <b />
                 </>
               )}
-              {mode !== 'mosaic' &&
+              {mode !== 'text' &&
+                mode !== 'mosaic' &&
                 mode !== 'blur' &&
                 palette.map((n) => (
                   <button
@@ -745,7 +907,20 @@ export function Editor({ id }: { id: number }) {
                     <i style={{ background: hex(n) }} />
                   </button>
                 ))}
-              {focus !== undefined && (
+              {writing && (
+                <>
+                  <b />
+                  <button
+                    className="apply-text"
+                    aria-label={t('确认文字', 'Apply text')}
+                    title={t('确认文字', 'Apply text') + ' · ' + mod + '+Enter'}
+                    onClick={() => void finishText()}
+                  >
+                    <CornerDownLeft />
+                  </button>
+                </>
+              )}
+              {!writing && focus !== undefined && (
                 <>
                   <b />
                   <button

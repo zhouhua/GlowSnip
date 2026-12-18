@@ -635,3 +635,51 @@ dialog .primary {
   font-size: 13px;
   font-weight: 500;
 }
+
+.text-input {
+  position: absolute;
+  display: block;
+  resize: none;
+  border: 0;
+  border-radius: 2px;
+  outline: 1.5px solid var(--accent);
+  box-shadow: 0 0 0 3px #ffffffb3;
+  appearance: none;
+  margin: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow: auto;
+}
+.text-input[aria-invalid='true'] {
+  outline-color: #e0464e;
+}
+.text-input::placeholder {
+  color: currentColor;
+  opacity: 0.8;
+  font-size: 0.8em;
+}
+.text-properties .text-size {
+  width: 47px;
+  height: 28px;
+  font-size: 13px;
+  padding-left: 4px;
+  color: var(--ink);
+  background: var(--hover);
+  border: 0;
+  border-radius: 6px;
+  margin: 0 3px;
+}
+.text-properties .swatch {
+  width: 23px;
+}
+.text-properties .swatch i {
+  width: 14px;
+  height: 14px;
+}
+
+.text-properties .apply-text {
+  color: var(--accent);
+  background: var(--active);
+}

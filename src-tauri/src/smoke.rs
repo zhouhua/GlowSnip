@@ -63,6 +63,11 @@ pub fn verify(
     if id == 3 {
         reference_masks(&mut expected);
     }
+    if id == 4 {
+        state.access(window.label(), id, |a| {
+            reference_text(&mut expected, &a.data.edit)
+        })?;
+    }
     let ok = decoded.dimensions() == (400, 200)
         && decoded
             .enumerate_pixels()
@@ -81,7 +86,7 @@ pub fn verify(
         }
     });
     finish(window, id, state, false)?;
-    if !ok || id > 3 {
+    if !ok || id > 4 {
         app.exit(1)
     } else {
         std::thread::spawn(move || {
@@ -141,4 +146,43 @@ fn reference_masks(frame: &mut image::RgbaImage) {
             frame.put_pixel(x, y, image::Rgba([26, 29, 44, 255]));
         }
     }
+}
+
+// Compare opaque text to the WebView's glyph-only raster. Font outlines can vary
+// by platform; both lines must contain ink and all other pixels must match.
+fn reference_text(expected: &mut image::RgbaImage, edit: &Edit) -> Result<()> {
+    use base64::prelude::*;
+    let [mark] = edit.marks.as_slice() else {
+        return Err("text count");
+    };
+    let text = mark.text.as_ref().ok_or("missing text")?;
+    if text.value != "流光截图\nMix 70%"
+        || !text.bold
+        || text.background != Some(0x1a1d2c)
+        || mark.color != 0xffffff
+        || mark.weight != 40
+        || mark.points[0] != [232, 185]
+    {
+        return Err("text attributes");
+    }
+    let bytes = BASE64_STANDARD
+        .decode(&text.raster)
+        .map_err(|_| "encoding")?;
+    let layer = image::load_from_memory(&bytes)
+        .map_err(|_| "decode")?
+        .into_rgba8();
+    let mut ink = [0, 0];
+    for (x, y, pixel) in layer.enumerate_pixels() {
+        if pixel[3] != 255 {
+            return Err("missing background");
+        }
+        if pixel[0] > 180 {
+            ink[usize::from(y >= layer.height() / 2)] += 1;
+        }
+        expected.put_pixel(x + 232, y + 185, *pixel);
+    }
+    if ink.iter().any(|count| *count < 30) || layer.get_pixel(0, 0).0 != [26, 29, 44, 255] {
+        return Err("text pixels");
+    }
+    Ok(())
 }

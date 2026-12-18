@@ -12,8 +12,16 @@ export type Meta = {
   windows: Region[]
   source: Source
 }
-export type Tool = 'arrow' | 'box' | 'ellipse' | 'pen' | 'cover' | 'mosaic' | 'blur'
-export type Mark = { tool: Tool; color: number; weight: number; points: Point[]; breaks?: number[] }
+export type Tool = 'arrow' | 'box' | 'ellipse' | 'pen' | 'cover' | 'mosaic' | 'blur' | 'text'
+export type TextLayer = { value: string; bold: boolean; background: number | null; raster: string }
+export type Mark = {
+  text?: TextLayer
+  tool: Tool
+  color: number
+  weight: number
+  points: Point[]
+  breaks?: number[]
+}
 export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
 export type Action =
   | { op: 'select'; value: Region }

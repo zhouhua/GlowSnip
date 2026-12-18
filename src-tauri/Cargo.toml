@@ -1,6 +1,6 @@
 [package]
 name = "glowsnip"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 build = "build.rs"
 
@@ -16,6 +16,7 @@ serde_json = "1"
 skia-safe = "=0.159.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = "3"
+base64 = "0.23.1"
 rfd = { version = "0.15", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]

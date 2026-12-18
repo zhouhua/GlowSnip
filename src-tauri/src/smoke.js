@@ -105,6 +105,53 @@ let checkpoint = 0
     document.querySelector('.complete').click()
     return
   }
+  if (location.search.endsWith('=4')) {
+    const text = () => document.querySelector('textarea.text-input')
+    const type = async (value) => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(
+        text(),
+        value,
+      )
+      text().dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+    }
+    const key = (key, options = {}) =>
+      text().dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }),
+      )
+    const click = async (selector) => {
+      document.querySelector(selector).click()
+      await waitFor(() => document.querySelector(selector + '[aria-pressed=true]'))
+    }
+    tool('text')
+    await waitFor(() => document.querySelector('.text-size'))
+    pointer('pointerdown', [232, 185])
+    pointer('pointerup', [232, 185])
+    await waitFor(text)
+    await type('流光')
+    text().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    if (!key('Enter', { metaKey: true, isComposing: true })) throw Error('IME handled by editor')
+    text().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    if (!key('Enter') || !key('c', { metaKey: true }) || !key('z', { metaKey: true }))
+      throw Error('Editing captured a shortcut')
+    await click('[data-bold]')
+    await click('[data-color=background]')
+    await click('.text-properties [title="#1a1d2c"]')
+    await click('[data-color=ink]')
+    await click('.text-properties [title="#ffffff"]')
+    key('Enter', { metaKey: true })
+    await waitFor(() => document.querySelector('.object image') && !text())
+    const x = frame.left + 135,
+      y = frame.top + 105
+    document
+      .elementFromPoint(x, y)
+      .dispatchEvent(new MouseEvent('dblclick', { clientX: x, clientY: y, bubbles: true }))
+    await waitFor(text)
+    if (text().value !== '流光') throw Error('Lost editable text')
+    await type('流光截图\nMix 70%')
+    document.querySelector('.complete').click()
+    return
+  }
   tool('box')
   await waitFor(() => document.querySelector('[data-tool=box][aria-pressed=true]'))
   pointer('pointerdown', [245, 195])

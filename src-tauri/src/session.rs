@@ -29,6 +29,7 @@ pub enum Tool {
     Pen,
     Box,
     Ellipse,
+    Text,
     Cover,
     Mosaic,
     Blur,
@@ -42,12 +43,18 @@ pub struct Mark {
     pub points: Vec<[u32; 2]>,
     #[serde(default)]
     pub breaks: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<crate::text::Text>,
 }
 
 impl Mark {
     fn valid(&self, width: u32, height: u32) -> bool {
         self.color <= 0xffffff
-            && (1..=96).contains(&self.weight)
+            && (if self.tool == Tool::Text {
+                (6..=256).contains(&self.weight)
+            } else {
+                (1..=96).contains(&self.weight)
+            })
             && (2..=32768).contains(&self.points.len())
             && (!matches!(self.tool, Tool::Mosaic | Tool::Blur) || self.weight >= 2)
             && match (self.tool, self.points.as_slice()) {
@@ -59,6 +66,11 @@ impl Mark {
             && self.breaks.iter().all(|&i| i > 0 && i < self.points.len())
             && self.breaks.windows(2).all(|w| w[0] < w[1])
             && self.points.iter().all(|[x, y]| *x <= width && *y <= height)
+            && match (self.tool, &self.text) {
+                (Tool::Text, Some(text)) => text.valid(&self.points),
+                (Tool::Text, None) | (_, Some(_)) => false,
+                (_, None) => true,
+            }
     }
 }
 
@@ -221,6 +233,10 @@ impl Session {
                 let (a, b) = xy(*m.points.last().ok_or("invalid")?);
                 let rect = Rect::new(x.min(a), y.min(b), x.max(a), y.max(b));
                 match m.tool {
+                    Tool::Text => {
+                        let layer = m.text.as_ref().ok_or("invalid")?.image(&m.points)?;
+                        canvas.draw_image(&layer, (x, y), None);
+                    }
                     Tool::Box => {
                         canvas.draw_rect(rect, &paint);
                     }
@@ -384,6 +400,7 @@ mod tests {
             1,
             Action::Draw(Mark {
                 tool: Tool::Cover,
+                text: None,
                 breaks: vec![],
                 weight: 2,
                 color: 0x171925,
@@ -432,6 +449,7 @@ mod tests {
                 color: 0,
                 weight: 4,
                 points: vec![[10, 10], [45, 10], [45, 35], [15, 35]],
+                text: None,
                 breaks: vec![2],
             }),
         )
@@ -464,6 +482,7 @@ mod tests {
                     color,
                     weight: 2,
                     points: vec![[offset, offset], [15, 15]],
+                    text: None,
                     breaks: vec![],
                 }),
             )

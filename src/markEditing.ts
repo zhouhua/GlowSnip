@@ -15,6 +15,7 @@ export function bounds({ points }: Mark): Region {
 }
 
 export function anchors(mark: Mark, box: Region): [string, Point][] {
+  if (mark.tool === 'text') return []
   if (mark.tool === 'arrow')
     return [
       ['start', mark.points[0]],

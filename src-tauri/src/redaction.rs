@@ -159,6 +159,7 @@ mod tests {
             points: points.to_vec(),
             weight: 3,
             color: 0x172030,
+            text: None,
             breaks: vec![],
         }
     }
