@@ -78,9 +78,27 @@ pub fn after_group_cancel(app: AppHandle) {
 }
 pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     pin::fixture_install(app.handle())?;
+    history::fixture_init(app.handle())?;
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
-    let _fixture = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+    let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
+    #[cfg(target_os = "macos")]
+    let builder =
+        builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    let _fixture = builder
+        .on_document_title_changed(|w, title| {
+            if title == "history-ok" {
+                let ok = history::fixture_check(w.app_handle()).is_ok();
+                println!("History masked, edited, favorited and cleared: {ok}");
+                w.app_handle().exit(if ok { 0 } else { 1 })
+            } else if let Some(n) = title.strip_prefix("history-error-") {
+                eprintln!(
+                    "History fixture failed check {}",
+                    n.parse::<u32>().unwrap_or_default()
+                );
+                w.app_handle().exit(1)
+            }
+        })
         .visible(false)
         .focused(false)
         .build()?;

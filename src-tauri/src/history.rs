@@ -1,0 +1,641 @@
+//! Local capture history. A committed index references only complete, encrypted
+//! pairs. No caller supplies a path or receives the desktop capture.
+use super::*;
+use crate::pin_store::{now, remove, write};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf, sync::MutexGuard};
+
+const DAY: u64 = 86_400_000;
+const MB: u64 = 1_000_000;
+const HISTORY_KEY: u64 = 1 << 63;
+const INDEX_TAG: &[u8] = b"GlowSnip history 1\0";
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Policy {
+    enabled: bool,
+    days: u32,
+    mb: u32,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            days: 7,
+            mb: 500,
+        }
+    }
+}
+impl Policy {
+    fn valid(self) -> bool {
+        matches!(self.days, 1 | 7 | 14 | 30 | 90) && matches!(self.mb, 100 | 500 | 1000 | 2000)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Entry {
+    id: u64,
+    created: u64,
+    width: u32,
+    height: u32,
+    bytes: u64,
+    favorite: bool,
+    title: String,
+    kind: Kind,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Copy,
+    Save,
+    Edit,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    policy: Policy,
+    items: Vec<Entry>,
+}
+impl Catalog {
+    fn get(&self, id: u64) -> Result<&Entry> {
+        self.items.iter().find(|i| i.id == id).ok_or("stale")
+    }
+    fn prune(&mut self, time: u64) {
+        let mut used = 0;
+        let mut over = false;
+        self.items
+            .sort_by_key(|e| std::cmp::Reverse((e.created, e.id)));
+        self.items.retain(|e| {
+            if e.favorite {
+                return true;
+            }
+            if time.saturating_sub(e.created) >= u64::from(self.policy.days) * DAY {
+                return false;
+            }
+            used += e.bytes;
+            over |= used > u64::from(self.policy.mb) * MB;
+            !over
+        });
+    }
+}
+
+pub struct Library {
+    root: PathBuf,
+    catalog: Catalog,
+    draft: Option<(u64, Session)>,
+}
+impl Library {
+    fn open(root: PathBuf) -> Result<Self> {
+        fs::create_dir_all(&root).map_err(|_| "storage")?;
+        let catalog: Catalog = match fs::read(root.join("catalog.enc")) {
+            Ok(bytes) => {
+                let data = vault::protect(&bytes, false)?;
+                serde_json::from_slice(data.strip_prefix(INDEX_TAG).ok_or("storage")?)
+                    .map_err(|_| "storage")?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog::default(),
+            Err(_) => return Err("storage"),
+        };
+        if !catalog.policy.valid() {
+            return Err("storage");
+        }
+        let mut lib = Self {
+            root,
+            catalog,
+            draft: None,
+        };
+        lib.prune(now())?;
+        Ok(lib)
+    }
+    fn file(&self, id: u64, ext: &str) -> PathBuf {
+        self.root.join(format!("{id}.{ext}"))
+    }
+    fn erase(&self, id: u64) -> Result<()> {
+        remove(&self.file(id, "thumb"))?;
+        remove(&self.file(id, "image"))
+    }
+    fn publish(&mut self, next: Catalog) -> Result<()> {
+        let mut data = INDEX_TAG.to_vec();
+        serde_json::to_writer(&mut data, &next).map_err(|_| "storage")?;
+        write(
+            &self.root.join("catalog.enc"),
+            &vault::protect(&data, true)?,
+        )?;
+        let previous = std::mem::replace(&mut self.catalog, next);
+        let live = self
+            .catalog
+            .items
+            .iter()
+            .map(|e| e.id)
+            .collect::<std::collections::HashSet<_>>();
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|(id, _)| !live.contains(id))
+        {
+            self.draft = None
+        }
+        for item in previous.items {
+            if !live.contains(&item.id) {
+                self.erase(item.id)?;
+            }
+        }
+        Ok(())
+    }
+    fn prune(&mut self, time: u64) -> Result<()> {
+        let mut next = self.catalog.clone();
+        next.prune(time);
+        if next.items.len() != self.catalog.items.len() {
+            self.publish(next)?
+        }
+        Ok(())
+    }
+    fn insert(&mut self, doc: &Session, kind: Kind, time: u64) -> Result<()> {
+        if !self.catalog.policy.enabled && !matches!(kind, Kind::Edit) {
+            return Ok(());
+        }
+        let mut id = time * 1000;
+        while self.file(id, "image").exists() || self.catalog.get(id).is_ok() {
+            id += 1
+        }
+        let (width, height) = doc.image.dimensions();
+        let content = vault::encode_doc(id | HISTORY_KEY, doc)?;
+        let rendered = doc.render(doc.edit.revision)?;
+        let ratio = (512. / width as f64).min(320. / height as f64).min(1.);
+        let thumb = image::imageops::thumbnail(
+            &rendered,
+            ((width as f64 * ratio).round() as u32).max(1),
+            ((height as f64 * ratio).round() as u32).max(1),
+        );
+        let mut data = id.to_le_bytes().to_vec();
+        data.extend(session::png(&thumb)?);
+        let preview = vault::protect(&data, true)?;
+        let bytes = (content.len() + preview.len()) as u64;
+        if bytes > u64::from(self.catalog.policy.mb) * MB {
+            return Err("historyFull");
+        }
+        let mut next = self.catalog.clone();
+        next.items.push(Entry {
+            id,
+            created: time,
+            width,
+            height,
+            bytes,
+            kind,
+            favorite: false,
+            title: String::new(),
+        });
+        next.prune(time);
+        if next.get(id).is_err() {
+            return Err("historyFull");
+        }
+        let result = (|| {
+            write(&self.file(id, "image"), &content)?;
+            write(&self.file(id, "thumb"), &preview)?;
+            self.publish(next)
+        })();
+        if result.is_err() && self.catalog.get(id).is_err() {
+            let _ = self.erase(id);
+        }
+        result
+    }
+    fn load(&self, id: u64, session: u64) -> Result<Session> {
+        let item = self.catalog.get(id)?;
+        let bytes = fs::read(self.file(id, "image")).map_err(|_| "storage")?;
+        let s = vault::decode_doc(id | HISTORY_KEY, session, &bytes)?;
+        if s.image.dimensions() != (item.width, item.height) {
+            return Err("storage");
+        }
+        Ok(s)
+    }
+    fn thumbnail(&self, id: u64) -> Result<Vec<u8>> {
+        self.catalog.get(id)?;
+        let bytes = fs::read(self.file(id, "thumb")).map_err(|_| "storage")?;
+        let decrypted = vault::protect(&bytes, false)?;
+        Ok(decrypted
+            .strip_prefix(&id.to_le_bytes())
+            .ok_or("storage")?
+            .to_vec())
+    }
+    fn update(&mut self, action: Change) -> Result<Catalog> {
+        let mut next = self.catalog.clone();
+        match action {
+            Change::List => {
+                self.prune(now())?;
+                return Ok(self.catalog.clone());
+            }
+            Change::Settings { policy } if policy.valid() => next.policy = policy,
+            Change::Delete { id } => {
+                next.get(id)?;
+                next.items.retain(|e| e.id != id);
+            }
+            Change::Clear => next.items.retain(|e| e.favorite),
+            Change::Favorite { id, value } => {
+                next.items
+                    .iter_mut()
+                    .find(|e| e.id == id)
+                    .ok_or("stale")?
+                    .favorite = value
+            }
+            Change::Rename { id, title } if title.chars().count() <= 100 => {
+                next.items
+                    .iter_mut()
+                    .find(|e| e.id == id)
+                    .ok_or("stale")?
+                    .title = title.trim().to_owned()
+            }
+            _ => return Err("invalid"),
+        }
+        next.prune(now());
+        self.publish(next)?;
+        Ok(self.catalog.clone())
+    }
+}
+
+#[derive(Default)]
+pub struct History(Mutex<Option<Library>>);
+impl History {
+    fn library(&self, app: &AppHandle) -> Result<MutexGuard<'_, Option<Library>>> {
+        let mut lock = self.0.lock().map_err(|_| "storage")?;
+        if lock.is_none() {
+            if cfg!(feature = "smoke-test") {
+                return Err("denied");
+            }
+            let root = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| "storage")?
+                .join("history-v1");
+            *lock = Some(Library::open(root)?);
+        }
+        Ok(lock)
+    }
+    pub fn paused(&self) -> bool {
+        self.0
+            .try_lock()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(|l| !l.catalog.policy.enabled))
+    }
+    pub fn edit(&self, id: u64, revision: u64, action: Action) -> Result<Edit> {
+        if matches!(action, Action::Select(_)) {
+            return Err("invalid");
+        }
+        let mut lock = self.0.lock().map_err(|_| "storage")?;
+        let (_, doc) = lock
+            .as_mut()
+            .and_then(|l| l.draft.as_mut())
+            .filter(|(_, doc)| doc.id == id)
+            .ok_or("stale")?;
+        doc.apply(revision, action)
+    }
+}
+fn with<T>(app: &AppHandle, f: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
+    let state = app.state::<History>();
+    let mut slot = state.library(app)?;
+    f(slot.as_mut().ok_or("storage")?)
+}
+pub fn completed(app: &AppHandle, doc: Session, kind: Kind) {
+    let result = with(app, |lib| lib.insert(&doc, kind, now()));
+    let _ = app.emit_to("main", "history-changed", ());
+    if let Err(e) = result {
+        let _ = app.emit_to(
+            "main",
+            "failure",
+            if e == "historyFull" {
+                e
+            } else {
+                "historyWrite"
+            },
+        );
+    }
+}
+pub fn cleanup(app: &AppHandle) {
+    std::thread::spawn({
+        let app = app.clone();
+        move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            // Never retry a refused keychain prompt on a background timer.
+            let state = app.state::<History>();
+            let changed = {
+                let Ok(mut slot) = state.0.lock() else { return };
+                let Some(lib) = slot.as_mut() else { continue };
+                let n = lib.catalog.items.len();
+                let _ = lib.prune(now());
+                n != lib.catalog.items.len()
+            };
+            if changed {
+                let _ = app.emit_to("main", "history-changed", ());
+            }
+        }
+    });
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum Change {
+    List,
+    Clear,
+    Settings { policy: Policy },
+    Favorite { id: u64, value: bool },
+    Delete { id: u64 },
+    Rename { id: u64, title: String },
+}
+#[tauri::command]
+pub async fn history(window: WebviewWindow, change: Change) -> Result<Catalog> {
+    home(&window)?;
+    with(window.app_handle(), |lib| lib.update(change))
+}
+#[tauri::command]
+pub async fn history_image(window: WebviewWindow, id: u64, thumbnail: bool) -> Result<Response> {
+    home(&window)?;
+    with(window.app_handle(), |lib| {
+        if thumbnail {
+            return lib.thumbnail(id).map(Response::new);
+        }
+        let doc = lib.load(id, 0)?;
+        Ok(Response::new(session::png(&doc.render(0)?)?))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Output {
+    Copy,
+    Save,
+    Pin,
+}
+#[tauri::command]
+pub async fn history_output(window: WebviewWindow, id: u64, action: Output) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let app = window.app_handle();
+    let doc = with(app, |l| {
+        l.load(
+            id,
+            app.state::<Desktop>().next.fetch_add(1, Ordering::Relaxed) + 1,
+        )
+    })?;
+    match action {
+        Output::Copy => copy_image(&doc.render(0)?),
+        Output::Pin => pin::from_history(app, doc).await,
+        Output::Save => {
+            let path = rfd::AsyncFileDialog::new()
+                .set_parent(&window)
+                .set_file_name("GlowSnip.png")
+                .add_filter("PNG", &["png"])
+                .save_file()
+                .await
+                .ok_or("dismissed")?;
+            let png = session::png(&doc.render(0)?)?;
+            with(app, |l| {
+                l.catalog.get(id)?;
+                fs::write(path.path(), png).map_err(|_| "save")
+            })
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Draft {
+    id: u64,
+    edit: Edit,
+}
+#[tauri::command]
+pub async fn history_begin(window: WebviewWindow, id: u64) -> Result<Draft> {
+    home(&window)?;
+    let app = window.app_handle();
+    with(app, |lib| {
+        let token = app.state::<Desktop>().next.fetch_add(1, Ordering::Relaxed) + 1;
+        let doc = lib.load(id, token)?;
+        let edit = doc.edit.clone();
+        lib.draft = Some((id, doc));
+        Ok(Draft { id: token, edit })
+    })
+}
+#[tauri::command]
+pub async fn history_pixels(window: WebviewWindow, id: u64) -> Result<Response> {
+    home(&window)?;
+    with(window.app_handle(), |lib| {
+        let (_, doc) = lib
+            .draft
+            .as_ref()
+            .filter(|(_, d)| d.id == id)
+            .ok_or("stale")?;
+        Ok(Response::new(doc.image.as_raw().clone()))
+    })
+}
+#[tauri::command]
+pub async fn history_finish(window: WebviewWindow, id: u64, revision: Option<u64>) -> Result<()> {
+    home(&window)?;
+    with(window.app_handle(), |lib| {
+        if revision.is_none() && lib.draft.is_none() {
+            return Ok(());
+        }
+        let (_, doc) = lib
+            .draft
+            .as_ref()
+            .filter(|(_, d)| d.id == id)
+            .ok_or("stale")?;
+        if let Some(rev) = revision {
+            let safe = pin::snapshot(doc, rev)?;
+            lib.insert(&safe, Kind::Edit, now())?;
+        }
+        lib.draft = None;
+        Ok(())
+    })
+}
+
+#[cfg(feature = "smoke-test")]
+pub fn fixture_init(app: &AppHandle) -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "glowsnip-test-history-{}-{}",
+        std::process::id(),
+        now()
+    ));
+    fs::create_dir(&dir).map_err(|_| "storage")?;
+    *app.state::<History>().0.lock().map_err(|_| "storage")? = Some(Library::open(dir)?);
+    Ok(())
+}
+
+#[cfg(feature = "smoke-test")]
+pub fn fixture_check(app: &AppHandle) -> Result<()> {
+    with(app, |lib| {
+        let [item] = lib.catalog.items.as_slice() else {
+            return Err("invalid");
+        };
+        let doc = lib.load(item.id, 88)?;
+        if !item.favorite
+            || !doc.edit.marks.is_empty()
+            || doc.image.get_pixel(270, 130).0 != [26, 29, 44, 255]
+        {
+            return Err("invalid");
+        }
+        fs::remove_dir_all(&lib.root).map_err(|_| "storage")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Mark, Tool};
+    use image::{Rgba, RgbaImage};
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "history-fixture-{}-{}",
+                std::process::id(),
+                std::thread::current().name().unwrap().replace(':', "_")
+            ));
+            fs::create_dir(&path).unwrap();
+            Temp(path)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn safe_doc() -> Session {
+        let mut source = Session::new(1, RgbaImage::from_pixel(32, 32, Rgba([1, 2, 3, 255])));
+        source
+            .apply(
+                0,
+                Action::Select(Region {
+                    x: 4,
+                    y: 4,
+                    w: 24,
+                    h: 24,
+                }),
+            )
+            .unwrap();
+        for (tool, pts) in [
+            (Tool::Cover, [[6, 6], [14, 14]]),
+            (Tool::Box, [[16, 16], [25, 25]]),
+        ] {
+            source
+                .apply(
+                    source.edit.revision,
+                    Action::Draw(Mark {
+                        tool,
+                        points: pts.to_vec(),
+                        weight: 2,
+                        color: 0x334455,
+                        text: None,
+                        breaks: vec![],
+                    }),
+                )
+                .unwrap();
+        }
+        pin::snapshot(&source, source.edit.revision).unwrap()
+    }
+    fn item(id: u64, age: u64, mb: u64, favorite: bool) -> Entry {
+        Entry {
+            id,
+            created: 100 * DAY - age,
+            width: 1,
+            height: 1,
+            title: String::new(),
+            bytes: mb * MB,
+            kind: Kind::Save,
+            favorite,
+        }
+    }
+    #[test]
+    fn quota_is_oldest_first_and_favorites_are_exempt_from_both_limits() {
+        let mut c = Catalog {
+            policy: Policy::default(),
+            items: vec![
+                item(1, DAY, 1, false),
+                item(4, 80 * DAY, 900, true),
+                item(2, 1000, 450, false),
+                item(3, 0, 60, false),
+            ],
+        };
+        c.prune(100 * DAY);
+        assert_eq!(c.items.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 4]);
+        c.items = vec![item(5, 7 * DAY, 1, false), item(6, 7 * DAY - 1, 500, false)];
+        c.prune(100 * DAY);
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(c.items[0].id, 6);
+    }
+    #[test]
+    fn reopen_only_contains_redacted_crop_and_editable_shapes() {
+        let tmp = Temp::new();
+        let mut lib = Library::open(tmp.0.clone()).unwrap();
+        lib.insert(&safe_doc(), Kind::Copy, now()).unwrap();
+        let id = lib.catalog.items[0].id;
+        let secret = "synthetic-private-title";
+        lib.update(Change::Rename {
+            id,
+            title: secret.into(),
+        })
+        .unwrap();
+        for path in [
+            tmp.0.join("catalog.enc"),
+            lib.file(id, "image"),
+            lib.file(id, "thumb"),
+        ] {
+            let data = fs::read(path).unwrap();
+            assert!(!data.windows(secret.len()).any(|p| p == secret.as_bytes()));
+            assert!(!data.starts_with(b"\x89PNG"));
+        }
+        drop(lib);
+        let lib = Library::open(tmp.0.clone()).unwrap();
+        assert_eq!(lib.catalog.get(id).unwrap().title, secret);
+        let mut d = lib.load(id, 9).unwrap();
+        assert_eq!(d.image.dimensions(), (24, 24));
+        assert_eq!(d.edit.marks.len(), 1);
+        assert_eq!(d.edit.marks[0].tool, Tool::Box);
+        assert_eq!(d.apply(0, Action::Undo).unwrap_err(), "empty");
+        let preview = image::load_from_memory(&lib.thumbnail(id).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(preview, d.render(0).unwrap());
+        d.apply(0, Action::Delete(0)).unwrap();
+        assert_eq!(d.render(1).unwrap().get_pixel(4, 4).0, [51, 68, 85, 255]);
+    }
+    #[test]
+    fn clear_spares_favorites_and_separate_files_pause_survives_restart() {
+        let tmp = Temp::new();
+        let mut lib = Library::open(tmp.0.clone()).unwrap();
+        let other = tmp.0.join("saved.png");
+        fs::write(&other, b"fixture").unwrap();
+        for kind in [Kind::Copy, Kind::Save] {
+            lib.insert(&safe_doc(), kind, now()).unwrap();
+        }
+        let id = lib.catalog.items[0].id;
+        let stale = lib.catalog.items[1].id;
+        lib.draft = Some((stale, lib.load(stale, 44).unwrap()));
+        lib.update(Change::Favorite { id, value: true }).unwrap();
+        lib.update(Change::Clear).unwrap();
+        assert!(lib.draft.is_none());
+        assert_eq!(lib.catalog.items.len(), 1);
+        assert!(lib.catalog.items[0].favorite);
+        assert!(!lib.file(stale, "thumb").exists() && !lib.file(stale, "image").exists());
+        assert!(lib.load(stale, 4).is_err());
+        lib.update(Change::Settings {
+            policy: Policy {
+                enabled: false,
+                ..Policy::default()
+            },
+        })
+        .unwrap();
+        let mut lib = Library::open(tmp.0.clone()).unwrap();
+        lib.insert(&safe_doc(), Kind::Copy, now()).unwrap();
+        assert_eq!(lib.catalog.items.len(), 1);
+        lib.update(Change::Delete { id }).unwrap();
+        assert!(lib.catalog.items.is_empty());
+        assert_eq!(fs::read(other).unwrap(), b"fixture");
+    }
+    #[test]
+    fn tampered_index_never_replaces_history_with_empty_state() {
+        let tmp = Temp::new();
+        let mut lib = Library::open(tmp.0.clone()).unwrap();
+        lib.insert(&safe_doc(), Kind::Save, now()).unwrap();
+        let file = lib.file(lib.catalog.items[0].id, "image");
+        fs::write(tmp.0.join("catalog.enc"), b"corrupt").unwrap();
+        assert!(Library::open(tmp.0.clone()).is_err());
+        assert!(file.exists());
+    }
+}

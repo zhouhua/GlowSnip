@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod annotation;
+mod history;
 mod pin;
 mod pin_store;
 mod platform;
@@ -273,6 +274,11 @@ fn edit(
     action: Action,
     state: State<Desktop>,
 ) -> Result<Edit> {
+    if window.label() == "main" {
+        return window
+            .state::<history::History>()
+            .edit(id, revision, action);
+    }
     if window.label().starts_with("pin-") {
         return window
             .state::<pin::Pins>()
@@ -315,7 +321,16 @@ async fn cancel(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Re
             && smoke::DIALOG_DISMISSED.load(Ordering::SeqCst)
             && state.current.lock().map_err(|_| "session")?.is_none();
         println!("cancel released session {id}: {clean}");
-        window.app_handle().exit(if clean { 0 } else { 1 });
+        if clean {
+            let main = window
+                .app_handle()
+                .get_webview_window("main")
+                .ok_or("window")?;
+            main.eval(include_str!("history_smoke.js"))
+                .map_err(|_| "window")?;
+        } else {
+            window.app_handle().exit(1)
+        }
         return Ok(());
     }
     finish(&window, id, &state, restore)
@@ -337,6 +352,8 @@ async fn export(
             smoke::DIALOG_DISMISSED.store(true, Ordering::SeqCst);
             return Err("dismissed");
         }
+        let doc = state.access(window.label(), id, |a| pin::snapshot(&a.data, revision))?;
+        history::completed(window.app_handle(), doc, history::Kind::Copy);
         return smoke::verify(&window, id, &state, out);
     }
     if save {
@@ -362,7 +379,23 @@ async fn export(
             copy_image(&out)
         })?;
     }
-    finish(&window, id, &state, restore)
+    // Cancelled saves and failed clipboard transfers return above without recording.
+    if window.state::<history::History>().paused() {
+        return finish(&window, id, &state, restore);
+    }
+    let doc = state.access(window.label(), id, |a| pin::snapshot(&a.data, revision))?;
+    let app = window.app_handle().clone();
+    finish(&window, id, &state, restore)?;
+    history::completed(
+        &app,
+        doc,
+        if save {
+            history::Kind::Save
+        } else {
+            history::Kind::Copy
+        },
+    );
+    Ok(())
 }
 #[tauri::command]
 async fn hotkey(window: WebviewWindow, key: String, state: State<'_, Desktop>) -> Result<()> {
@@ -457,9 +490,16 @@ fn main() {
     }
     tauri::Builder::default()
         .manage(Desktop::default())
+        .manage(history::History::default())
         .manage(pin::Pins::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            history::history,
+            history::history_image,
+            history::history_output,
+            history::history_begin,
+            history::history_pixels,
+            history::history_finish,
             pin::pin_capture,
             pin::pin_pixels,
             pin::pin_action,
@@ -549,6 +589,7 @@ fn main() {
             let home =
                 WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             home.show()?;
+            history::cleanup(app.handle());
             if settings.is_ok() && prefs.restore {
                 pin::restore_open(app.handle());
             }

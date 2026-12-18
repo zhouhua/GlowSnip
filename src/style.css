@@ -20,6 +20,7 @@
   box-sizing: border-box;
 }
 body {
+  margin: 0;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
@@ -54,31 +55,6 @@ label:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.home {
-  height: 100vh;
-  padding: 0 34px;
-  background: var(--paper);
-  display: flex;
-  flex-direction: column;
-}
-.home header,
-.actions {
-  display: flex;
-  align-items: center;
-}
-.home header {
-  height: 81px;
-  gap: 10px;
-}
-.home strong {
-  font-size: 21px;
-  letter-spacing: -0.7px;
-}
-.home header span {
-  border-left: 1px solid var(--line);
-  padding-left: 12px;
-  color: var(--sub);
-}
 .toggle {
   margin-left: auto;
   font-size: 13px;
@@ -106,54 +82,14 @@ label:focus-within {
 .toggle[aria-pressed='true'] i:after {
   transform: translateX(13px);
 }
-.mountain {
-  position: relative;
-  flex: 1;
-  min-height: 120px;
-  overflow: hidden;
-  background: center 52% / cover url(/ridges.png);
-  border-radius: 15px;
-}
-.mountain .spot {
-  left: 18%;
-  width: 64%;
-  top: 16%;
-  height: 70%;
-}
-.actions {
-  padding: 24px 0;
-  justify-content: space-between;
-  gap: 18px;
-}
-.actions h1 {
-  font-size: 24px;
-  margin: 0 0 7px;
-  letter-spacing: -0.65px;
-}
-.actions p {
-  font-size: 13px;
-  color: var(--sub);
-  margin: 0;
-  line-height: 1.5;
-}
-.actions .primary,
 .toolbar .complete {
   background: var(--accent);
   color: #fff;
-}
-.actions .primary {
-  min-width: 143px;
-  height: 45px;
-  box-shadow: 0 3px 6px #474fc224;
-  border-radius: 10px;
-  font-weight: 600;
-  font-size: 15px;
 }
 .primary:enabled:hover,
 .complete:enabled:hover {
   background: #4f46e5;
 }
-.prefs,
 .pref,
 .keys,
 dialog footer,
@@ -162,11 +98,6 @@ dialog footer,
   display: flex;
   align-items: center;
 }
-.prefs {
-  gap: 22px;
-  padding: 13px 0 9px;
-  border-top: 1px solid var(--line);
-}
 .pref {
   flex: 1;
   gap: 9px;
@@ -174,8 +105,7 @@ dialog footer,
   min-width: 0;
 }
 .pref + .pref {
-  padding-left: 22px;
-  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
 }
 .pref > svg {
   color: var(--sub);
@@ -237,7 +167,9 @@ dialog::backdrop {
   background: #10152a55;
   backdrop-filter: blur(4px);
 }
-.home dialog header {
+.library dialog header {
+  display: flex;
+  align-items: center;
   height: auto;
   justify-content: space-between;
 }
@@ -482,9 +414,6 @@ dialog .primary {
   border-radius: 6px;
   padding: 6px 10px;
   white-space: nowrap;
-}
-.mountain .tag {
-  min-width: 0;
 }
 .tag {
   top: -34px;

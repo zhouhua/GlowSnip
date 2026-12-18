@@ -75,7 +75,35 @@ export type PinCommand =
   | { op: 'zoom'; value: number; x: number; y: number }
   | { op: 'commit'; revision: number }
 
+export type HistoryEntry = {
+  id: number
+  created: number
+  width: number
+  height: number
+  bytes: number
+  favorite: boolean
+  title: string
+  kind: 'copy' | 'save' | 'edit'
+}
+export type Policy = { enabled: boolean; days: number; mb: number }
+export type Catalog = { policy: Policy; items: HistoryEntry[] }
+export type Change =
+  | { op: 'list' | 'clear' }
+  | { op: 'settings'; policy: Policy }
+  | { op: 'favorite'; id: number; value: boolean }
+  | { op: 'rename'; id: number; title: string }
+  | { op: 'delete'; id: number }
 export const native = {
+  history: (change: Change) => invoke<Catalog>('history', { change }),
+  onHistory: (fn: () => void) => listen('history-changed', fn),
+  historyImage: (id: number, thumbnail: boolean) =>
+    invoke<ArrayBuffer>('history_image', { id, thumbnail }),
+  historyOutput: (id: number, action: 'copy' | 'save' | 'pin') =>
+    invoke<void>('history_output', { id, action }),
+  historyBegin: (id: number) => invoke<{ id: number; edit: Edit }>('history_begin', { id }),
+  historyPixels: (id: number) => invoke<ArrayBuffer>('history_pixels', { id }),
+  historyFinish: (id: number, revision?: number) =>
+    invoke<void>('history_finish', { id, revision: revision ?? null }),
   pin: (id: number, revision: number) => invoke<void>('pin_capture', { id, revision }),
   pinAction: (id: number, command: PinCommand) => invoke<PinInfo>('pin_action', { id, command }),
   pinPixels: (id: number) => invoke<ArrayBuffer>('pin_pixels', { id }),

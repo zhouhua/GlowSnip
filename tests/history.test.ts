@@ -1,0 +1,30 @@
+import { expect, it } from 'vitest'
+import { groups, dayKey } from '../src/history'
+import type { HistoryEntry } from '../src/native'
+const a: HistoryEntry = {
+  id: 1,
+  created: +new Date(2026, 2, 1, 0, 10),
+  width: 1024,
+  height: 768,
+  bytes: 42,
+  title: '计划 Draft',
+  favorite: false,
+  kind: 'copy',
+}
+const b: HistoryEntry = {
+  ...a,
+  id: 2,
+  created: +new Date(2026, 1, 28, 23, 59),
+  favorite: true,
+  title: '',
+  kind: 'save',
+}
+it('groups by local calendar day across midnight', () => {
+  expect([...groups([a, b], false, '', '', '截图').keys()]).toEqual(['2026-03-01', '2026-02-28'])
+})
+it('combines type and favorite filters with title, date or resolution', () => {
+  expect(groups([a, b], true, '1024×768', 'save', '截图').get(dayKey(b.created))).toEqual([b])
+  expect(groups([a, b], false, 'DRAFT', 'copy', '截图').get(dayKey(a.created))).toEqual([a])
+  expect(groups([a, b], true, '03-01', '', '截图').size).toBe(0)
+  expect(groups([b], true, '截图 23:59', '', '截图').get(dayKey(b.created))).toEqual([b])
+})

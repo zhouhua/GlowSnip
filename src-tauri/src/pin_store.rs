@@ -1,7 +1,7 @@
 // Only committed, cropped documents reach this store. Layout changes never
 // rewrite large pixel buffers and no undo or in-progress edits are serialized.
 use crate::{
-    session::{self, Mark, Region, Result, Session},
+    session::{Result, Session},
     vault,
 };
 use serde::{Deserialize, Serialize};
@@ -75,7 +75,7 @@ pub struct Archive {
     root: PathBuf,
     pub prefs: Preferences,
 }
-fn write(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write(path: &Path, data: &[u8]) -> Result<()> {
     let temp = path.with_extension("part");
     if fs::write(&temp, data)
         .and_then(|_| fs::rename(&temp, path))
@@ -86,7 +86,7 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
     }
     Ok(())
 }
-fn remove(path: &Path) -> Result<()> {
+pub(crate) fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -132,13 +132,7 @@ impl Archive {
         let content = self.file(l.key, "pin");
         // A close only changes retention if the committed snapshot is already saved.
         if let Some(s) = doc.filter(|_| l.closed.is_none() || !content.is_file()) {
-            if s.edit.marks.iter().any(|m| m.tool.is_mask()) {
-                return Err("storage");
-            }
-            let mut payload = serde_json::to_vec(&(l.key, &s.edit.marks)).map_err(|_| "storage")?;
-            payload.push(b'\n');
-            payload.extend(session::png(&s.image)?);
-            write(&content, &vault::protect(&payload, true)?)?;
+            write(&content, &vault::encode_doc(l.key, s)?)?;
         }
         if !content.is_file() {
             return Err("storage");
@@ -156,36 +150,11 @@ impl Archive {
         Ok(())
     }
     pub fn read(&self, l: Layout, id: u64) -> Result<Session> {
-        use image::{ImageFormat, ImageReader, Limits};
         let path = self.file(l.key, "pin");
         if !l.valid() || fs::metadata(&path).map_err(|_| "storage")?.len() > 512 * 1024 * 1024 {
             return Err("storage");
         }
-        let bytes = vault::protect(&fs::read(path).map_err(|_| "storage")?, false)?;
-        let line = bytes.iter().position(|&c| c == b'\n').ok_or("storage")?;
-        let (key, marks): (u64, Vec<Mark>) =
-            serde_json::from_slice(&bytes[..line]).map_err(|_| "storage")?;
-        if key != l.key || marks.len() > 512 {
-            return Err("storage");
-        }
-        let mut reader =
-            ImageReader::with_format(std::io::Cursor::new(&bytes[line + 1..]), ImageFormat::Png);
-        let mut limits = Limits::default();
-        limits.max_alloc = Some(320 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader.decode().map_err(|_| "storage")?.into_rgba8();
-        let (w, h) = image.dimensions();
-        if w == 0
-            || h == 0
-            || w > 64000000 / h
-            || marks.iter().any(|m| m.tool.is_mask() || !m.valid(w, h))
-        {
-            return Err("storage");
-        }
-        let mut doc = Session::new(id, image);
-        doc.edit.region = Some(Region { x: 0, y: 0, w, h });
-        doc.edit.marks = marks;
-        Ok(doc)
+        vault::decode_doc(l.key, id, &fs::read(path).map_err(|_| "storage")?)
     }
     pub fn list(&self) -> Result<Vec<Layout>> {
         let mut items = vec![];
@@ -237,7 +206,7 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Action, Tool};
+    use crate::session::{Action, Mark, Region, Tool};
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {

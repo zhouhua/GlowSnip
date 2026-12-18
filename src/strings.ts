@@ -4,10 +4,20 @@ export const mac = /Mac/.test(navigator.platform)
 export const mod = mac ? '⌘' : 'Ctrl'
 export const errorText = (err: unknown) => {
   switch (String(err)) {
+    case 'historyFull':
+      return t(
+        '截图已完成，图片超过历史容量上限，未记录。',
+        'Capture complete. The image exceeds your history limit.',
+      )
+    case 'historyWrite':
+      return t(
+        '截图已完成，未能写入历史。请检查磁盘空间和系统密钥权限。',
+        'Capture complete. History could not be saved. Check storage and key access.',
+      )
     case 'storage':
       return t(
-        '无法读写贴图，请检查磁盘空间和系统密钥权限。',
-        'Cannot access pins. Check free space and system key permissions.',
+        '无法读写本地数据，请检查磁盘空间和系统密钥权限。',
+        'Cannot access local data. Check free space and system key permissions.',
       )
     case 'noPins':
       return t('没有可恢复的最近关闭贴图。', 'No recently closed pins to restore.')

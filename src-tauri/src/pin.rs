@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use tauri::{PhysicalPosition as Pos, PhysicalSize as Size};
 
 // A pin owns the crop, never the original desktop or the capture's undo stacks.
-fn snapshot(source: &Session, revision: u64) -> Result<Session> {
+pub(crate) fn snapshot(source: &Session, revision: u64) -> Result<Session> {
     if revision != source.edit.revision {
         return Err("stale");
     }
@@ -216,6 +216,40 @@ pub async fn pin_capture(
     }
     start
 }
+pub async fn from_history(app: &AppHandle, doc: Session) -> Result<()> {
+    let id = doc.id;
+    let pins = app.state::<Pins>();
+    let home = app.get_webview_window("main").ok_or("window")?;
+    let m = home
+        .current_monitor()
+        .map_err(|_| "window")?
+        .ok_or("window")?;
+    let area = m.work_area();
+    let base = Size::new(doc.image.width(), doc.image.height());
+    let zoom = (area.size.width as f64 / base.width as f64)
+        .min(area.size.height as f64 / base.height as f64)
+        .clamp(0.1, 1.);
+    let size = zoom_size(base, min_size(&home)?, zoom);
+    let mut layout = Layout::new(
+        [
+            area.position.x + (area.size.width.saturating_sub(size.width) / 2) as i32,
+            area.position.y + (area.size.height.saturating_sub(size.height) / 2) as i32,
+        ],
+        [base.width, base.height],
+    );
+    layout.zoom = zoom;
+    let w = present(app, id, doc, layout, size).await?;
+    if let Err(error) = pins
+        .access(w.label(), id, |p| pins.record(p.layout, Some(&p.doc)))
+        .and_then(|_| display(&w, id, &pins))
+    {
+        pins.remove(id);
+        let _ = w.destroy();
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn display(child: &WebviewWindow, id: u64, pins: &Pins) -> Result<()> {
     if !cfg!(feature = "smoke-test") {
         child.show().map_err(|_| "window")?;

@@ -111,7 +111,12 @@ function Magnifier({
   )
 }
 
-type PinEditor = { image: ImageData; edit: Edit; finish: (revision?: number) => Promise<void> }
+type PinEditor = {
+  history?: boolean
+  image: ImageData
+  edit: Edit
+  finish: (revision?: number) => Promise<void>
+}
 export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [meta, setMeta] = useState<Meta>()
   const [data, setData] = useState<Edit>(
@@ -905,7 +910,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           </button>
           <button
             className="complete"
-            title={pin ? t('应用到贴图', 'Apply to pin') : t('复制并完成', 'Copy and finish')}
+            title={
+              pin?.history
+                ? t('另存为新记录', 'Save as new capture')
+                : pin
+                  ? t('应用到贴图', 'Apply to pin')
+                  : t('复制并完成', 'Copy and finish')
+            }
             onClick={() => output(false)}
           >
             <Check />
