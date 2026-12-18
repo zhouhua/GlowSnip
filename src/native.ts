@@ -9,6 +9,7 @@ export type Meta = {
   width: number
   height: number
   glow: boolean
+  multi: boolean
   windows: Region[]
   source: Source
 }
@@ -73,6 +74,7 @@ export const native = {
   loadFailed: (id: number) => invoke<void>('load_failed', { id }),
   meta: (id: number) => invoke<Meta>('metadata', { id }),
   pixels: (id: number) => invoke<ArrayBuffer>('pixels', { id }),
+  activateScreen: (id: number, claim: boolean) => invoke<void>('activate_screen', { id, claim }),
   reveal: (id: number) => invoke<void>('reveal', { id }),
   edit: (id: number, revision: number, action: Action) =>
     invoke<Edit>('edit', { id, revision, action }),

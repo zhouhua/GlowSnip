@@ -50,6 +50,22 @@ let checkpoint = 0
       }),
     )
   }
+  if (location.search.endsWith('=9')) {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    return
+  }
+  if (location.search.endsWith('=8')) {
+    // These are logical positions in the 800x600 viewport, irrespective of the
+    // backing resolution. Release past the right edge without waiting for IPC.
+    if (document.querySelector('.pixels').width !== 800) throw Error('Wrong secondary frame')
+    pointer('pointerdown', [200, 160])
+    pointer('pointermove', [1800, 360])
+    pointer('pointerup', [1800, 360])
+    await waitFor(() => document.querySelector('.complete'))
+    if (!document.querySelector('.tag').textContent.includes('700 × 100')) throw Error('Wrong crop')
+    document.querySelector('.complete').click()
+    return
+  }
   // Do not leave a synthetic button down across a window reposition or blur.
   pointer('pointerdown', points[0])
   pointer('pointermove', points[1])

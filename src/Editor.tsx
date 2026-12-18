@@ -200,6 +200,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           width: image.width,
           height: image.height,
           glow: false,
+          multi: false,
           windows: [],
           source: 'pin',
         })
@@ -269,11 +270,31 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     }
   }
 
+  // Start pointer capture synchronously, even when the user releases before IPC returns.
+  const ownership = useRef<Promise<boolean> | null>(null)
+  const hovering = useRef(false)
+  function claimScreen() {
+    if (!meta?.multi) return
+    ownership.current ??= native.activateScreen(id, true).then(
+      () => {
+        setMeta((prev) => (prev ? { ...prev, multi: false } : prev))
+        return true
+      },
+      (e) => {
+        ownership.current = null
+        if (e !== 'stale') setError(errorText(e))
+        return false
+      },
+    )
+    return ownership.current
+  }
+
   async function apply(action: Action) {
     if (locked.current) return
     locked.current = true
     setError('')
     try {
+      if (meta?.multi && (action.op !== 'select' || !(await claimScreen()))) return
       const next = await native.edit(id, data.revision, action)
       setData(next)
       if (action.op !== 'replace') setFocus(undefined)
@@ -412,6 +433,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     const origin = data.region
     if (!side && !contains(view, [e.clientX, e.clientY])) return
     if (origin && !side && !contains(origin, p)) return
+    if (!origin && meta.multi) void claimScreen()
     setFocus(editing?.index)
     if (pin && !editing && !tool) return
     if (tool === 'text' && origin && !side && !editing) {
@@ -446,6 +468,12 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
 
   function hoverAt(e: ReactPointer<HTMLDivElement>) {
     if (!meta || active.current || data.region || locked.current) return
+    if (meta.multi && !hovering.current && !e.buttons && !ownership.current) {
+      hovering.current = true
+      void native.activateScreen(id, false).catch(() => {
+        hovering.current = false
+      })
+    }
     const here = contains(view, [e.clientX, e.clientY])
     setCursor(here ? [e.clientX, e.clientY] : undefined)
     setHover(here ? candidates(project(e.clientX, e.clientY))[0] : undefined)
@@ -650,6 +678,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         className="stage"
         onPointerDown={start}
         onPointerMove={hoverAt}
+        onPointerLeave={() => {
+          hovering.current = false
+          if (!active.current && !data.region) {
+            setCursor(undefined)
+            setHover(undefined)
+          }
+        }}
         onDragStart={(e) => e.preventDefault()}
         onDoubleClick={(e) => {
           if (writing || locked.current) return
@@ -773,11 +808,18 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           />
         )}
       {meta && !data.region && !drag && (
-        <div className="hint">
-          {meta.source === 'screen'
-            ? t('单击选窗 · 拖动框选', 'Click a window · Drag to select')
-            : t('练习模式 · 拖动框选', 'Practice · Drag to select')}
-          　 {mod}+A {t('全选', 'All')}　 Esc {t('退出', 'Exit')}
+        <div className="hint capture-hint">
+          <span>
+            {meta.multi
+              ? t('移到任一屏 · 单击选窗或拖动框选', 'Click a window or drag on any display')
+              : meta.source === 'screen'
+                ? t('单击选窗 · 拖动框选', 'Click a window · Drag to select')
+                : t('练习模式 · 拖动框选', 'Practice · Drag to select')}
+          </span>
+          <span>
+            {mod}+A {meta.multi ? t('全选当前屏', 'This display') : t('全选', 'All')}
+          </span>
+          <span>Esc {t('退出', 'Exit')}</span>
         </div>
       )}
       {writing && data.region && (

@@ -3,6 +3,7 @@ mod annotation;
 mod pin;
 mod platform;
 mod redaction;
+mod screens;
 mod session;
 #[cfg(feature = "smoke-test")]
 mod smoke;
@@ -26,6 +27,7 @@ struct Meta {
     height: u32,
     windows: Vec<Region>,
     glow: bool,
+    multi: bool,
     source: Source,
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq)]
@@ -47,32 +49,8 @@ struct Active {
 struct Desktop {
     next: AtomicU64,
     starting: std::sync::atomic::AtomicBool,
-    current: Mutex<Option<Active>>,
+    current: Mutex<Option<screens::Screens>>,
     shortcut: Mutex<Option<Shortcut>>,
-}
-impl Desktop {
-    fn access<T>(
-        &self,
-        label: &str,
-        id: u64,
-        read: impl FnOnce(&mut Active) -> Result<T>,
-    ) -> Result<T> {
-        if label != format!("capture-{id}") {
-            return Err("denied");
-        }
-        let mut slot = self.current.lock().map_err(|_| "session")?;
-        let s = slot.as_mut().filter(|s| s.data.id == id).ok_or("stale")?;
-        read(s)
-    }
-    fn release(&self, id: u64) -> bool {
-        if let Ok(mut slot) = self.current.lock() {
-            if slot.as_ref().is_some_and(|s| s.data.id == id) {
-                slot.take();
-                return true;
-            }
-        }
-        false
-    }
 }
 fn home(w: &WebviewWindow) -> Result<()> {
     if w.label() == "main" {
@@ -96,50 +74,81 @@ fn show_home(app: &AppHandle) {
 
 fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
     let state = app.state::<Desktop>();
-    let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let cap = match source {
+    let captures = match source {
         Source::Screen => platform::capture()?,
         #[cfg(feature = "smoke-test")]
-        Source::Grid => platform::Capture {
-            image: session::calibration(),
-            windows: vec![],
-            #[cfg(target_os = "macos")]
-            display: 0,
-            #[cfg(windows)]
-            origin: (0, 0),
-        },
+        Source::Grid => smoke::frames(state.next.load(Ordering::Relaxed) + 1),
     };
-    let (width, height) = cap.image.dimensions();
-    let meta = Meta {
-        id,
-        width,
-        height,
-        glow,
-        source,
-        windows: cap
-            .windows
-            .into_iter()
-            .filter(|r| r.inside(width, height))
-            .collect(),
-    };
-    let entry = Active {
-        data: Session::new(id, cap.image),
-        meta,
-        #[cfg(target_os = "macos")]
-        display: cap.display,
-        #[cfg(windows)]
-        origin: cap.origin,
-    };
-    *state.current.lock().map_err(|_| "session")? = Some(entry);
+    let multi = captures.len() > 1;
+    let entries = captures
+        .into_iter()
+        .map(|cap| {
+            let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
+            let (width, height) = cap.image.dimensions();
+            let meta = Meta {
+                id,
+                width,
+                height,
+                glow,
+                multi,
+                source,
+                windows: cap
+                    .windows
+                    .into_iter()
+                    .filter(|r| r.inside(width, height))
+                    .collect(),
+            };
+            Active {
+                data: Session::new(id, cap.image),
+                meta,
+                #[cfg(target_os = "macos")]
+                display: cap.display,
+                #[cfg(windows)]
+                origin: cap.origin,
+            }
+        })
+        .collect();
+    let group = screens::Screens::new(entries);
+    let ids = group.ids();
+    let first = *ids.first().ok_or("capture")?;
+    {
+        let mut slot = state.current.lock().map_err(|_| "session")?;
+        if slot.is_some() {
+            return Err("busy");
+        }
+        *slot = Some(group);
+    }
+    for id in ids {
+        if let Err(e) = create_overlay(app, id) {
+            if let Some(peers) = state.release(first, false) {
+                screens::close(app, peers)
+            }
+            return Err(e);
+        }
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        if let Some(ids) = handle.state::<Desktop>().release(first, true) {
+            screens::close(&handle, ids);
+            show_home(&handle);
+            let _ = handle.emit_to("main", "failure", "window");
+        }
+    });
+    Ok(())
+}
+
+fn create_overlay(app: &AppHandle, id: u64) -> Result<()> {
     let label = format!("capture-{id}");
     let builder = WebviewWindowBuilder::new(
         app,
-        &label,
+        label.clone(),
         WebviewUrl::App(format!("index.html?capture={id}").into()),
     )
     .title("GlowSnip")
     .visible(false)
     .focused(false)
+    .accept_first_mouse(true)
     .decorations(false)
     .shadow(false)
     .always_on_top(true)
@@ -158,29 +167,28 @@ fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
             window.app_handle().exit(1);
         }
     });
-    let editor = builder.inner_size(848., 744.).build();
-    let Ok(editor) = editor else {
-        state.release(id);
-        return Err("window");
-    };
+    let editor = builder
+        .inner_size(848., 744.)
+        .build()
+        .map_err(|_| "window")?;
     let handle = app.clone();
-
     editor.on_window_event(move |e| {
-        if matches!(e, tauri::WindowEvent::Destroyed) && handle.state::<Desktop>().release(id) {
-            show_home(&handle)
-        }
-    });
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(15));
-        if let Some(w) = handle.get_webview_window(&label) {
-            if !w.is_visible().unwrap_or(true) && handle.state::<Desktop>().release(id) {
-                let _ = w.destroy();
-                show_home(&handle);
-                let _ = handle.emit_to("main", "failure", "window");
+        if matches!(e, tauri::WindowEvent::Destroyed) {
+            if let Some(mut peers) = handle.state::<Desktop>().release(id, false) {
+                peers.retain(|&other| other != id);
+                screens::close(&handle, peers);
+                show_home(&handle)
             }
         }
     });
+    if app
+        .state::<Desktop>()
+        .access(&label, id, |_| Ok(()))
+        .is_err()
+    {
+        let _ = editor.destroy();
+        return Err("stale");
+    }
     Ok(())
 }
 #[tauri::command]
@@ -234,33 +242,26 @@ async fn pixels(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Re
 }
 #[tauri::command]
 async fn reveal(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<()> {
-    #[cfg(feature = "smoke-test")]
-    if cfg!(feature = "smoke-test") {
-        state.access(window.label(), id, |_| Ok(()))?;
-        return window.eval(include_str!("smoke.js")).map_err(|_| "window");
-    }
-    #[cfg(target_os = "macos")]
-    platform::place(
-        &window,
-        state.access(window.label(), id, |a| Ok(a.display))?,
-    )?;
-    #[cfg(windows)]
-    {
-        let ((x, y), meta) =
-            state.access(window.label(), id, |a| Ok((a.origin, a.meta.clone())))?;
-        if meta.source == Source::Screen {
+    if !cfg!(feature = "smoke-test") {
+        #[cfg(target_os = "macos")]
+        platform::place(
+            &window,
+            state.access(window.label(), id, |a| Ok(a.display))?,
+        )?;
+        #[cfg(windows)]
+        {
+            let ((x, y), width, height) = state.access(window.label(), id, |a| {
+                Ok((a.origin, a.meta.width, a.meta.height))
+            })?;
             window
                 .set_position(tauri::PhysicalPosition::new(x, y))
                 .map_err(|_| "window")?;
             window
-                .set_size(tauri::PhysicalSize::new(meta.width, meta.height))
+                .set_size(tauri::PhysicalSize::new(width, height))
                 .map_err(|_| "window")?;
-        } else {
-            window.set_fullscreen(true).map_err(|_| "window")?;
         }
     }
-    window.show().map_err(|_| "window")?;
-    window.set_focus().map_err(|_| "window")
+    screens::reveal_group(&window, id, &state)
 }
 #[tauri::command]
 fn edit(
@@ -275,7 +276,7 @@ fn edit(
             .state::<pin::Pins>()
             .edit(window.label(), id, revision, action);
     }
-    state.access(window.label(), id, |a| a.data.apply(revision, action))
+    state.apply(window.label(), id, revision, action)
 }
 
 fn copy_image(out: &image::RgbaImage) -> Result<()> {
@@ -288,13 +289,11 @@ fn copy_image(out: &image::RgbaImage) -> Result<()> {
     .map_err(|_| "copy")
 }
 fn finish(window: &WebviewWindow, id: u64, state: &Desktop, restore: bool) -> Result<()> {
-    if window.label() != format!("capture-{id}") || !state.release(id) {
-        return Err("stale");
+    if window.label() != format!("capture-{id}") {
+        return Err("denied");
     }
-    let _ = window.hide();
-    if window.destroy().is_err() {
-        return Err("window");
-    }
+    let ids = state.release(id, false).ok_or("stale")?;
+    screens::close(window.app_handle(), ids);
     if restore {
         show_home(window.app_handle())
     }
@@ -306,7 +305,11 @@ async fn cancel(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Re
     #[cfg(feature = "smoke-test")]
     if cfg!(feature = "smoke-test") {
         finish(&window, id, &state, false)?;
-        let clean = id == 7
+        if id == 9 {
+            smoke::after_group_cancel(window.app_handle().clone());
+            return Ok(());
+        }
+        let clean = id == 11
             && smoke::DIALOG_DISMISSED.load(Ordering::SeqCst)
             && state.current.lock().map_err(|_| "session")?.is_none();
         println!("cancel released session {id}: {clean}");
@@ -429,7 +432,10 @@ fn recording_permission(window: WebviewWindow, open_settings: bool) -> Result<&'
         result
     }
     #[cfg(not(target_os = "macos"))]
-    Ok("unsupported")
+    {
+        let _ = open_settings;
+        Ok("unsupported")
+    }
 }
 
 #[tauri::command]
@@ -456,6 +462,7 @@ fn main() {
             pin::pin_pixels,
             pin::pin_action,
             begin,
+            screens::activate_screen,
             metadata,
             pixels,
             reveal,
@@ -542,6 +549,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 glow: true,
+                multi: false,
                 windows: vec![],
                 source: Source::Screen,
             },
@@ -550,12 +558,12 @@ mod tests {
             #[cfg(windows)]
             origin: (0, 0),
         };
-        *state.current.lock().unwrap() = Some(entry);
+        *state.current.lock().unwrap() = Some(screens::Screens::new(vec![entry]));
         assert_eq!(state.access("main", 42, |_| Ok(())), Err("denied"));
         assert_eq!(state.access("capture-41", 41, |_| Ok(())), Err("stale"));
-        assert!(!state.release(41));
+        assert_eq!(state.release(41, false), None);
         assert_eq!(state.access("capture-42", 42, |a| Ok(a.data.id)), Ok(42));
-        assert!(state.release(42));
+        assert_eq!(state.release(42, false), Some(vec![42]));
         assert_eq!(state.access("capture-42", 42, |_| Ok(())), Err("stale"));
     }
 

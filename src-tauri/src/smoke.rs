@@ -4,6 +4,69 @@ pub static GUIDE_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 pub static DIALOG_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+pub fn frames(first: u64) -> Vec<platform::Capture> {
+    let frame = |image, screen: u32| platform::Capture {
+        image,
+        windows: vec![],
+        #[cfg(target_os = "macos")]
+        display: screen,
+        #[cfg(windows)]
+        origin: if screen == 1 { (-800, -120) } else { (0, 0) },
+    };
+    let mut frames = vec![frame(session::calibration(), 0)];
+    if first == 7 || first == 9 {
+        frames.push(frame(
+            image::RgbaImage::from_fn(800, 600, |x, y| {
+                image::Rgba([(x % 251) as u8, (y % 241) as u8, 157, 255])
+            }),
+            1,
+        ));
+    }
+    frames
+}
+
+pub fn reveal(app: &AppHandle, ids: &[u64]) -> Result<()> {
+    let target = match ids {
+        [7, 8] => 8,
+        [9, 10] => 9,
+        [id] => *id,
+        _ => return Err("invalid"),
+    };
+    if ids
+        .iter()
+        .any(|id| app.get_webview_window(&format!("capture-{id}")).is_none())
+    {
+        return Err("window");
+    }
+    app.get_webview_window(&format!("capture-{target}"))
+        .ok_or("window")?
+        .eval(include_str!("smoke.js"))
+        .map_err(|_| "window")
+}
+
+pub fn after_group_cancel(app: AppHandle) {
+    std::thread::spawn(move || {
+        for _ in 0..100 {
+            if !app
+                .webview_windows()
+                .keys()
+                .any(|label| label.starts_with("capture-"))
+            {
+                if app.state::<Desktop>().current.lock().unwrap().is_some() {
+                    app.exit(1);
+                    return;
+                }
+                println!("Multi-display cancellation released both overlays: true");
+                if open_session(&app, Source::Grid, true).is_err() {
+                    app.exit(1)
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.exit(1)
+    });
+}
 pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
@@ -68,7 +131,15 @@ pub fn verify(
             reference_text(&mut expected, &a.data.edit)
         })?;
     }
-    let ok = if id == 5 {
+    let ok = if id == 8 {
+        let ok = decoded.dimensions() == (700, 100)
+            && decoded.enumerate_pixels().all(|(x, y, p)| {
+                p.0 == [((x + 100) % 251) as u8, ((y + 80) % 241) as u8, 157, 255]
+            })
+            && state.access("capture-7", 7, |_| Ok(())) == Err("stale");
+        println!("2x → 1x secondary, drag past edge, exact pixels and retired peer: {ok}");
+        ok
+    } else if id == 5 {
         let ok = check_annotations(&decoded, &expected);
         println!("WebView → Rust → PNG, annotation pixels: {ok}");
         ok
@@ -93,7 +164,7 @@ pub fn verify(
         }
     });
     finish(window, id, state, false)?;
-    if !ok || id > 5 {
+    if !ok || (id > 5 && id != 8) {
         app.exit(1)
     } else {
         std::thread::spawn(move || {

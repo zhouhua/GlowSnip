@@ -33,9 +33,9 @@ mod mac {
         unsafe {
             let raw = std::slice::from_raw_parts(pixels, w as usize * h as usize * 4);
             let windows = std::slice::from_raw_parts(boxes, count).to_vec();
-            let dest = &mut *ctx.cast::<Option<Capture>>();
-            *dest = RgbaImage::from_raw(w, h, raw.to_vec()).map(|image| Capture {
-                image,
+            let dest = &mut *ctx.cast::<Vec<Capture>>();
+            dest.push(Capture {
+                image: RgbaImage::from_raw(w, h, raw.to_vec()).expect("validated RGBA dimensions"),
                 windows,
                 display,
             });
@@ -44,10 +44,10 @@ mod mac {
     pub fn chinese() -> bool {
         unsafe { gs_chinese() }
     }
-    pub fn capture() -> Result<Capture> {
-        let mut result: Option<Capture> = None;
+    pub fn capture() -> Result<Vec<Capture>> {
+        let mut result: Vec<Capture> = Vec::new();
         match unsafe { gs_capture(std::ptr::addr_of_mut!(result).cast(), receive) } {
-            0 => result.ok_or("capture"),
+            0 if !result.is_empty() => Ok(result),
             1 => Err("permission"),
             _ => Err("capture"),
         }
@@ -132,22 +132,50 @@ mod win {
         }
         1
     }
-    pub fn capture() -> Result<Capture> {
+    unsafe extern "system" fn collect_monitor(
+        _: HMONITOR,
+        _: HDC,
+        rect: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        let screens = &mut *(data as *mut Vec<RECT>);
+        let b = *rect;
+        if !screens
+            .iter()
+            .any(|r| (r.left, r.top, r.right, r.bottom) == (b.left, b.top, b.right, b.bottom))
+        {
+            screens.push(b);
+        }
+        1
+    }
+    pub fn capture() -> Result<Vec<Capture>> {
         unsafe {
+            let mut screens = Vec::<RECT>::new();
             let mut cursor = POINT::default();
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as _,
-                ..Default::default()
-            };
             if GetCursorPos(&mut cursor) == 0
-                || GetMonitorInfoW(
-                    MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
-                    &mut info,
+                || EnumDisplayMonitors(
+                    null_mut(),
+                    std::ptr::null(),
+                    Some(collect_monitor),
+                    std::ptr::addr_of_mut!(screens) as LPARAM,
                 ) == 0
+                || screens.is_empty()
             {
                 return Err("capture");
             }
-            let b = info.rcMonitor;
+            screens.sort_by_key(|b| {
+                !(b.left <= cursor.x
+                    && cursor.x < b.right
+                    && b.top <= cursor.y
+                    && cursor.y < b.bottom)
+            });
+            // Keep each DIB in monitor-local physical pixels and finish all
+            // blits before the first overlay is created.
+            screens.into_iter().map(capture_screen).collect()
+        }
+    }
+    fn capture_screen(b: RECT) -> Result<Capture> {
+        unsafe {
             let w = b.right - b.left;
             let h = b.bottom - b.top;
             if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 64000000 {
