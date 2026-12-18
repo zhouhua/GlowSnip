@@ -1,4 +1,5 @@
-use crate::session::{Mark, Result, Tool};
+use crate::session::{Mark, Region, Result, Tool};
+use image::{Rgba, RgbaImage};
 use skia_safe::{
     paint, Canvas, Color, Font, FontMgr, FontStyle, Paint, PaintStyle, PathBuilder, Rect, Typeface,
 };
@@ -32,6 +33,44 @@ pub fn highlighter(canvas: &Canvas, mark: &Mark, paint: &mut Paint) {
     }
     paint.set_alpha(102).set_stroke_join(paint::Join::Round);
     canvas.draw_path(&path.detach(), paint);
+}
+
+pub const LOUPE_BORDER: u32 = 2;
+
+// Nearest-neighbor zoom around the lens center. `base` is the flattened crop,
+// so a loupe cannot reconstruct pixels removed by a cover, mosaic, or blur.
+pub fn loupe(out: &mut RgbaImage, base: &RgbaImage, crop: Region, mark: &Mark) {
+    let [x, y] = mark.points[0];
+    let [a, b] = mark.points[1];
+    let (x0, x1) = (x.min(a), x.max(a));
+    let (y0, y1) = (y.min(b), y.max(b));
+    let mag = mark.weight;
+    let left = x0.max(crop.x);
+    let top = y0.max(crop.y);
+    let right = x1.min(crop.x + crop.w);
+    let bottom = y1.min(crop.y + crop.h);
+    let [_, red, green, blue] = mark.color.to_be_bytes();
+    let border = [red, green, blue, 255];
+    let thin = x1 - x0 <= LOUPE_BORDER * 2 || y1 - y0 <= LOUPE_BORDER * 2;
+    for fy in top..bottom {
+        for fx in left..right {
+            let edge = thin
+                || fx < x0 + LOUPE_BORDER
+                || fy < y0 + LOUPE_BORDER
+                || fx >= x1 - LOUPE_BORDER
+                || fy >= y1 - LOUPE_BORDER;
+            let pixel = if edge {
+                border
+            } else {
+                let sx = ((x0 + x1) * (mag - 1) + 2 * fx + 1) / (2 * mag);
+                let sy = ((y0 + y1) * (mag - 1) + 2 * fy + 1) / (2 * mag);
+                let lx = sx.clamp(crop.x, crop.x + crop.w - 1) - crop.x;
+                let ly = sy.clamp(crop.y, crop.y + crop.h - 1) - crop.y;
+                base.get_pixel(lx, ly).0
+            };
+            out.put_pixel(fx - crop.x, fy - crop.y, Rgba(pixel));
+        }
+    }
 }
 
 // Recompute labels in document order. Cropping never renumbers a hidden step.
@@ -216,5 +255,74 @@ mod tests {
         assert_eq!(s.render(6).unwrap(), label_two);
         let bad = mark(Tool::Number, 32, vec![[20, 20], [52, 53]]);
         assert_eq!(s.apply(6, Action::Draw(bad)).unwrap_err(), "invalid");
+    }
+
+    #[test]
+    fn loupe_magnifies_flattened_pixels_and_hides_covered_samples() {
+        let mut image = RgbaImage::from_pixel(24, 24, Rgba([255; 4]));
+        image.put_pixel(11, 11, Rgba([0, 0, 255, 255]));
+        image.put_pixel(9, 11, Rgba([255, 0, 0, 255]));
+        let mut s = Session::new(1, image);
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 0,
+                y: 0,
+                w: 24,
+                h: 24,
+            }),
+        )
+        .unwrap();
+        let mut lens = mark(Tool::Loupe, 2, vec![[4, 4], [20, 20]]);
+        lens.color = 0xff00ff;
+        s.apply(1, Action::Draw(lens)).unwrap();
+        let open = s.render(2).unwrap();
+        assert_eq!(open.get_pixel(10, 10).0, [0, 0, 255, 255]);
+        assert_eq!(open.get_pixel(6, 10).0, [255, 0, 0, 255]);
+        assert_eq!(open.get_pixel(4, 10).0, [255, 0, 255, 255]);
+        assert_eq!(open.get_pixel(3, 10).0, [255; 4]);
+        let mut cover = mark(Tool::Cover, 2, vec![[9, 11], [10, 12]]);
+        cover.color = 0x112233;
+        s.apply(2, Action::Draw(cover)).unwrap();
+        let hidden = s.render(3).unwrap();
+        assert_eq!(hidden.get_pixel(6, 10).0, [0x11, 0x22, 0x33, 255]);
+        assert!(hidden.pixels().all(|p| p.0 != [255, 0, 0, 255]));
+        s.apply(3, Action::Undo).unwrap();
+        assert_eq!(s.render(4).unwrap(), open);
+        for weight in [0, 1, 5, 8] {
+            assert_eq!(
+                s.apply(
+                    4,
+                    Action::Draw(mark(Tool::Loupe, weight, vec![[4, 4], [12, 12]]))
+                )
+                .unwrap_err(),
+                "invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn loupe_clamps_to_the_crop_instead_of_reading_outside_it() {
+        let mut image = RgbaImage::from_pixel(32, 32, Rgba([255; 4]));
+        image.put_pixel(10, 12, Rgba([255, 0, 0, 255]));
+        image.put_pixel(12, 12, Rgba([0, 255, 0, 255]));
+        let mut s = Session::new(1, image);
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 12,
+                y: 12,
+                w: 12,
+                h: 12,
+            }),
+        )
+        .unwrap();
+        let mut lens = mark(Tool::Loupe, 2, vec![[0, 0], [16, 16]]);
+        lens.color = 0x0000ff;
+        s.apply(1, Action::Draw(lens)).unwrap();
+        let out = s.render(2).unwrap();
+        assert_eq!(out.dimensions(), (12, 12));
+        assert_eq!(out.get_pixel(0, 0).0, [0, 255, 0, 255]);
+        assert!(out.pixels().all(|p| p.0 != [255, 0, 0, 255]));
     }
 }

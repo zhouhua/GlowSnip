@@ -81,7 +81,12 @@ export function DrawingTools({ mode, scale, weight, choose, change }: Props) {
       )}
       {choices(mode).map((value, i) => {
         const opacity = mode === 'highlight'
-        const title = opacity ? t('不透明度 ', 'Opacity ') + value + '%' : value + ' px'
+        const zoom = mode === 'loupe'
+        const title = opacity
+          ? t('不透明度 ', 'Opacity ') + value + '%'
+          : zoom
+            ? value + '×'
+            : value + ' px'
         const size = mode === 'highlighter' ? [6, 10, 15][i] : value * 1.9
         return (
           <button
@@ -92,7 +97,9 @@ export function DrawingTools({ mode, scale, weight, choose, change }: Props) {
             aria-pressed={weight === physical(mode, value, scale)}
             onClick={() => change(value)}
           >
-            {opacity ? (
+            {zoom ? (
+              <span className="zoom-step">{value}×</span>
+            ) : opacity ? (
               <svg viewBox="0 0 20 20" aria-hidden="true">
                 <circle
                   cx="10"

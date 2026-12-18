@@ -19,6 +19,7 @@ import {
   Grid2X2,
   Pin,
   Trash2,
+  ZoomIn,
   Type,
   Undo2,
   X,
@@ -59,6 +60,7 @@ import {
   type DrawingStyle,
 } from './drawing'
 import { extend, movement, type Gesture } from './gesture'
+import { paintLoupe } from './loupe'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
@@ -68,6 +70,7 @@ const tools = [
   ['text', Type, t('文字', 'Text')],
   ['number', null, t('序号', 'Number')],
   ['highlight', Blend, t('区域高亮', 'Area highlight')],
+  ['loupe', ZoomIn, t('标注放大镜', 'Annotation magnifier')],
   ['mosaic', Grid2X2, t('马赛克、模糊和实色遮挡', 'Mosaic, blur and solid cover')],
 ] as const
 function Magnifier({
@@ -253,16 +256,38 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     return marks.map((m) => (m === data.marks[pendingIndex] ? pendingMask : m))
   }, [data.marks, pendingMask, pendingIndex])
   const draggingMasks = !!(pendingMask || draft)
+  const loupeKey = useMemo(() => {
+    const parts: string[] = []
+    data.marks.forEach((mark, index) => {
+      const live = drag?.editing?.index === index && drag.mark ? drag.mark : mark
+      if (live.tool === 'loupe')
+        parts.push([index, live.points, live.weight, live.color].join(':'))
+    })
+    if (drag?.mark?.tool === 'loupe' && !drag.editing)
+      parts.push(['draft', drag.mark.points, drag.mark.weight, drag.mark.color].join(':'))
+    return parts.join('|')
+  }, [data.marks, drag])
   useLayoutEffect(() => {
-    if (!source.current || !canvas.current || !selected || !masks.length) return
-    return previewMasks(
-      canvas.current.getContext('2d')!,
-      source.current,
-      selected,
-      masks,
-      draggingMasks,
-    )
-  }, [masks, selected, draggingMasks])
+    if (!source.current || !canvas.current || !selected) return
+    const restore = masks.length
+      ? previewMasks(
+          canvas.current.getContext('2d')!,
+          source.current,
+          selected,
+          masks,
+          draggingMasks,
+        )
+      : undefined
+    if (loupeKey) {
+      const sample = canvas.current
+        .getContext('2d')!
+        .getImageData(selected.x, selected.y, selected.w, selected.h)
+      canvas.current.parentElement?.querySelectorAll('image[data-loupe]').forEach((node) => {
+        paintLoupe(node as SVGImageElement, sample.data, selected)
+      })
+    }
+    return restore
+  }, [masks, selected, draggingMasks, loupeKey])
 
   // The hit order matches the exported image: filters, solid covers, then annotations.
   const { layers, next: nextNumber } = useMemo(() => {

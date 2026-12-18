@@ -31,6 +31,29 @@ function shape(m: Mark, number: number) {
       return <line {...style} x1={x} y1={y} x2={a} y2={b} />
     case 'highlight':
       return <rect {...dim} fill={color} fillOpacity={m.weight / 100} />
+    case 'loupe':
+      return (
+        <g>
+          {r.w > 0 && r.h > 0 && (
+            <image
+              data-loupe=""
+              data-x={r.x}
+              data-y={r.y}
+              data-w={r.w}
+              data-h={r.h}
+              data-mag={m.weight}
+              data-color={m.color}
+              x={r.x}
+              y={r.y}
+              width={r.w}
+              height={r.h}
+              preserveAspectRatio="none"
+              pointerEvents="none"
+            />
+          )}
+          <rect {...dim} fill="transparent" />
+        </g>
+      )
     case 'number':
     case 'squareNumber': {
       const cx = r.x + r.w / 2,
@@ -133,7 +156,11 @@ export function MarkPreview({ mark, index, number, scale }: Props) {
   const visible = shape(mark, number)
   if (index === undefined) return visible
   const stroke =
-    !isNumber(mark.tool) && mark.tool !== 'text' && mark.tool !== 'highlight' && !isMask(mark.tool)
+    !isNumber(mark.tool) &&
+    mark.tool !== 'text' &&
+    mark.tool !== 'highlight' &&
+    mark.tool !== 'loupe' &&
+    !isMask(mark.tool)
   return (
     <g data-mark={index} className="object" data-kind={mark.tool}>
       {visible}

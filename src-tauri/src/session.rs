@@ -30,6 +30,7 @@ pub enum Tool {
     Pen,
     Highlighter,
     Highlight,
+    Loupe,
     Number,
     #[serde(rename = "squareNumber")]
     SquareNumber,
@@ -60,6 +61,7 @@ impl Mark {
                 Tool::Text => (6..=256).contains(&self.weight),
                 Tool::Number | Tool::SquareNumber => (1..=256).contains(&self.weight),
                 Tool::Highlight => matches!(self.weight, 20 | 35 | 55),
+                Tool::Loupe => matches!(self.weight, 2..=4),
                 Tool::Highlighter => (1..=128).contains(&self.weight),
                 _ => (1..=96).contains(&self.weight),
             }
@@ -216,101 +218,140 @@ impl Session {
         if self.edit.marks.iter().all(|m| m.tool.is_mask()) {
             return Ok(out);
         }
-        let info = ImageInfo::new(
-            (r.w as i32, r.h as i32),
-            ColorType::RGBA8888,
-            // Imported PNG pixels and PNG output both use straight alpha.
-            if out.pixels().any(|p| p[3] != 255) {
-                AlphaType::Unpremul
-            } else {
-                AlphaType::Premul
-            },
-            None,
-        );
-        {
-            let mut surface =
-                surfaces::wrap_pixels(&info, out.as_mut(), None, None).ok_or("render")?;
-            let canvas = surface.canvas();
-            canvas.translate((-(r.x as f32), -(r.y as f32)));
-            let mut numbers = crate::annotation::Numbers::default();
-            for m in &self.edit.marks {
-                let mut paint = Paint::default();
-                let color = m.color;
-                let width = m.weight as f32;
-                paint
-                    .set_anti_alias(true)
-                    .set_color(Color::from_rgb(
-                        (color >> 16) as u8,
-                        (color >> 8) as u8,
-                        color as u8,
-                    ))
-                    .set_style(PaintStyle::Stroke)
-                    .set_stroke_width(width)
-                    .set_stroke_cap(skia_safe::paint::Cap::Round);
-                let xy = |[x, y]: [u32; 2]| (x as f32, y as f32);
-                let (x, y) = xy(m.points[0]);
-                let (a, b) = xy(*m.points.last().ok_or("invalid")?);
-                let rect = Rect::new(x.min(a), y.min(b), x.max(a), y.max(b));
-                match m.tool {
-                    Tool::Number | Tool::SquareNumber => {
-                        // Skia can antialias rounded corners just outside the nominal
-                        // bounds. Keep badge pixels inside their editable rectangle.
-                        canvas.save();
-                        canvas.clip_rect(rect, None, false);
-                        numbers.draw(canvas, rect, m, &mut paint)?;
-                        canvas.restore();
-                    }
-                    Tool::Line => {
-                        canvas.draw_line((x, y), (a, b), &paint);
-                    }
-                    Tool::Highlight => {
-                        paint
-                            .set_style(PaintStyle::Fill)
-                            .set_alpha(((m.weight * 255 + 50) / 100) as u8);
-                        canvas.draw_rect(rect, &paint);
-                    }
-                    Tool::Highlighter => {
-                        crate::annotation::highlighter(canvas, m, &mut paint);
-                    }
-                    Tool::Text => {
-                        let layer = m.text.as_ref().ok_or("invalid")?.image(&m.points)?;
-                        canvas.draw_image(&layer, (x, y), None);
-                    }
-                    Tool::Box => {
-                        canvas.draw_rect(rect, &paint);
-                    }
-                    Tool::Ellipse => {
-                        canvas.draw_oval(rect, &paint);
-                    }
-                    Tool::Cover | Tool::Mosaic | Tool::Blur => continue,
-                    Tool::Pen => {
-                        for (i, pair) in m.points.windows(2).enumerate() {
-                            if m.breaks.binary_search(&(i + 1)).is_ok() {
-                                continue;
-                            }
-                            canvas.draw_line(xy(pair[0]), xy(pair[1]), &paint);
-                        }
-                    }
-                    Tool::Arrow => {
-                        let angle = (b - y).atan2(a - x);
-                        let len = (width * 4.5).min((b - y).hypot(a - x) * 0.65);
-                        canvas.draw_line((x, y), (a, b), &paint);
-                        for delta in [-0.48, 0.48] {
-                            canvas.draw_line(
-                                (a, b),
-                                (
-                                    a - len * (angle + delta).cos(),
-                                    b - len * (angle + delta).sin(),
-                                ),
-                                &paint,
-                            );
-                        }
-                    }
-                }
+        // Imported PNG pixels and PNG output both use straight alpha.
+        let alpha = if out.pixels().any(|p| p[3] != 255) {
+            AlphaType::Unpremul
+        } else {
+            AlphaType::Premul
+        };
+        // Sample this copy for every loupe. Later strokes never enter the lens,
+        // and redactions already baked in above cannot be magnified away.
+        let loupe_base = self
+            .edit
+            .marks
+            .iter()
+            .any(|m| m.tool == Tool::Loupe)
+            .then(|| out.clone());
+        let mut numbers = crate::annotation::Numbers::default();
+        let marks = &self.edit.marks;
+        let mut cursor = 0;
+        while cursor < marks.len() {
+            if marks[cursor].tool == Tool::Loupe {
+                crate::annotation::loupe(
+                    &mut out,
+                    loupe_base.as_ref().ok_or("render")?,
+                    r,
+                    &marks[cursor],
+                );
+                cursor += 1;
+                continue;
             }
+            let end = marks[cursor..]
+                .iter()
+                .position(|m| m.tool == Tool::Loupe)
+                .map(|offset| cursor + offset)
+                .unwrap_or(marks.len());
+            if !marks[cursor..end].iter().all(|m| m.tool.is_mask()) {
+                paint_shapes(&mut out, r, alpha, &marks[cursor..end], &mut numbers)?;
+            }
+            cursor = end;
         }
         Ok(out)
     }
+}
+
+fn paint_shapes(
+    out: &mut RgbaImage,
+    crop: Region,
+    alpha: AlphaType,
+    marks: &[Mark],
+    numbers: &mut crate::annotation::Numbers,
+) -> Result<()> {
+    let info = ImageInfo::new(
+        (crop.w as i32, crop.h as i32),
+        ColorType::RGBA8888,
+        alpha,
+        None,
+    );
+    let mut surface = surfaces::wrap_pixels(&info, out.as_mut(), None, None).ok_or("render")?;
+    let canvas = surface.canvas();
+    canvas.translate((-(crop.x as f32), -(crop.y as f32)));
+    for m in marks {
+        let mut paint = Paint::default();
+        let color = m.color;
+        let width = m.weight as f32;
+        paint
+            .set_anti_alias(true)
+            .set_color(Color::from_rgb(
+                (color >> 16) as u8,
+                (color >> 8) as u8,
+                color as u8,
+            ))
+            .set_style(PaintStyle::Stroke)
+            .set_stroke_width(width)
+            .set_stroke_cap(skia_safe::paint::Cap::Round);
+        let xy = |[x, y]: [u32; 2]| (x as f32, y as f32);
+        let (x, y) = xy(m.points[0]);
+        let (a, b) = xy(*m.points.last().ok_or("invalid")?);
+        let rect = Rect::new(x.min(a), y.min(b), x.max(a), y.max(b));
+        match m.tool {
+            Tool::Number | Tool::SquareNumber => {
+                // Skia can antialias rounded corners just outside the nominal
+                // bounds. Keep badge pixels inside their editable rectangle.
+                canvas.save();
+                canvas.clip_rect(rect, None, false);
+                numbers.draw(canvas, rect, m, &mut paint)?;
+                canvas.restore();
+            }
+            Tool::Line => {
+                canvas.draw_line((x, y), (a, b), &paint);
+            }
+            Tool::Highlight => {
+                paint
+                    .set_style(PaintStyle::Fill)
+                    .set_alpha(((m.weight * 255 + 50) / 100) as u8);
+                canvas.draw_rect(rect, &paint);
+            }
+            Tool::Highlighter => {
+                crate::annotation::highlighter(canvas, m, &mut paint);
+            }
+            Tool::Text => {
+                let layer = m.text.as_ref().ok_or("invalid")?.image(&m.points)?;
+                canvas.draw_image(&layer, (x, y), None);
+            }
+            Tool::Box => {
+                canvas.draw_rect(rect, &paint);
+            }
+            Tool::Ellipse => {
+                canvas.draw_oval(rect, &paint);
+            }
+            Tool::Cover | Tool::Mosaic | Tool::Blur | Tool::Loupe => continue,
+            Tool::Pen => {
+                for (i, pair) in m.points.windows(2).enumerate() {
+                    if m.breaks.binary_search(&(i + 1)).is_ok() {
+                        continue;
+                    }
+                    canvas.draw_line(xy(pair[0]), xy(pair[1]), &paint);
+                }
+            }
+            Tool::Arrow => {
+                let angle = (b - y).atan2(a - x);
+                let len = (width * 4.5).min((b - y).hypot(a - x) * 0.65);
+                canvas.draw_line((x, y), (a, b), &paint);
+                for delta in [-0.48, 0.48] {
+                    canvas.draw_line(
+                        (a, b),
+                        (
+                            a - len * (angle + delta).cos(),
+                            b - len * (angle + delta).sin(),
+                        ),
+                        &paint,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn png(img: &RgbaImage) -> Result<Vec<u8>> {

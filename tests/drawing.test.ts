@@ -86,5 +86,6 @@ it('splits a highlighter stroke on reentry without changing the first segment', 
 it('scales brush widths and badge diameters but never opacity', () => {
   expect(physical('highlighter', 16, 1.5)).toBe(24)
   expect(physical('highlight', 35, 2)).toBe(35)
+  expect(physical('loupe', 3, 2)).toBe(3)
   expect(physical('squareNumber', 28, 2)).toBe(56)
 })

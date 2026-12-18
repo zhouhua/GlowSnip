@@ -17,6 +17,7 @@ export type Tool =
   | 'line'
   | 'highlighter'
   | 'highlight'
+  | 'loupe'
   | 'number'
   | 'squareNumber'
   | 'arrow'

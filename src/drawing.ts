@@ -16,20 +16,27 @@ export type DrawingStyle = Pick<Mark, 'color' | 'weight'>
 export function choices(tool: Tool) {
   if (isNumber(tool)) return [20, 28, 36]
   if (tool === 'highlight') return [20, 35, 55]
+  if (tool === 'loupe') return [2, 3, 4]
   if (tool === 'highlighter') return [10, 16, 24]
   return [2, 3, 6]
 }
 
 export function defaultStyle(tool: Tool): DrawingStyle {
   return {
-    color: tool === 'highlighter' || tool === 'highlight' ? 0xffd343 : 0xff5147,
+    color:
+      tool === 'highlighter' || tool === 'highlight'
+        ? 0xffd343
+        : tool === 'loupe'
+          ? 0x1a1d2c
+          : 0xff5147,
     weight: choices(tool)[1],
   }
 }
 
-// Highlight weight is a percentage; line widths and badge diameters scale with the display.
+// Highlight weight is a percentage and loupe weight is a magnification.
+// Line widths and badge diameters scale with the display.
 export function physical(tool: Tool, value: number, scale: number) {
-  if (tool === 'highlight') return value
+  if (tool === 'highlight' || tool === 'loupe') return value
   const max = isNumber(tool) ? 256 : tool === 'highlighter' ? 128 : 96
   return clamp(Math.round(value * scale), 1, max)
 }

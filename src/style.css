@@ -584,6 +584,12 @@ dialog .primary {
 .properties .remove-mark {
   color: #e0464e;
 }
+.properties .zoom-step {
+  font: 650 12px/1 ui-sans-serif, sans-serif;
+}
+.marks image[data-loupe] {
+  image-rendering: pixelated;
+}
 .toolbar .badge-size svg {
   width: 100%;
   height: 100%;
