@@ -385,29 +385,31 @@ async fn load_failed(window: WebviewWindow, id: u64, state: State<'_, Desktop>) 
     let _ = app.emit_to("main", "failure", "window");
     Ok(())
 }
-#[tauri::command]
-fn permission_status(window: WebviewWindow) -> Result<bool> {
+fn recording_permission(window: WebviewWindow, open_settings: bool) -> Result<&'static str> {
     home(&window)?;
     if cfg!(feature = "smoke-test") {
-        return Ok(false);
+        return if open_settings {
+            Err("denied")
+        } else {
+            Ok("required")
+        };
     }
     #[cfg(target_os = "macos")]
-    return Ok(platform::granted());
+    return platform::recording_permission(&window, open_settings);
     #[cfg(not(target_os = "macos"))]
-    Ok(true)
+    Ok("unsupported")
 }
 
 #[tauri::command]
-async fn guide_permission(window: WebviewWindow) -> Result<()> {
-    home(&window)?;
-    if cfg!(feature = "smoke-test") {
-        return Err("denied");
-    }
-    #[cfg(target_os = "macos")]
-    return platform::guide(&window);
-    #[cfg(not(target_os = "macos"))]
-    Err("settings")
+async fn permission_status(window: WebviewWindow) -> Result<&'static str> {
+    recording_permission(window, false)
 }
+
+#[tauri::command]
+async fn guide_permission(window: WebviewWindow) -> Result<&'static str> {
+    recording_permission(window, true)
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     if cfg!(feature = "smoke-test") {

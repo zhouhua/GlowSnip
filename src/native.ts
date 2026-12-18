@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { Region, Point } from './geometry'
+import type { PermissionAdapter, PermissionStatus } from '../packages/permission-guide/react'
 
 export type Source = 'screen' | 'grid'
 export type Meta = {
@@ -22,8 +23,10 @@ export type Action =
 export const native = {
   available: isTauri(),
   start: (glow: boolean) => invoke<void>('begin', { glow }),
-  permission: () => invoke<boolean>('permission_status'),
-  guide: () => invoke<void>('guide_permission'),
+  screenRecording: {
+    status: () => invoke<PermissionStatus>('permission_status'),
+    openSettings: () => invoke<PermissionStatus>('guide_permission'),
+  } satisfies PermissionAdapter,
   hotkey: (key: string) => invoke<void>('hotkey', { key }),
   listen: (start: () => void, fail: (e: string) => void) =>
     Promise.all([listen('capture', start), listen<string>('failure', (e) => fail(e.payload))]),

@@ -1,0 +1,12 @@
+[package]
+name = "mac-permission-guide"
+version = "0.1.0"
+edition = "2021"
+publish = false
+links = "mac_permission_guide"
+
+[features]
+accessibility = []
+
+[build-dependencies]
+cc = "1"

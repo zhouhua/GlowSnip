@@ -17,6 +17,10 @@ skia-safe = "=0.159.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = "3"
 rfd = { version = "0.15", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-permission-guide = { path = "../packages/permission-guide" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Globalization"] }
 

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react'
 import { native } from './native'
+import { PermissionRow, usePermissionGuide } from '../packages/permission-guide/react'
 import { defaultShortcut, labels, recordShortcut, storedShortcut } from './shortcut'
 import { t, zh, mac, errorText } from './strings'
 import { Editor } from './Editor'
@@ -35,9 +36,10 @@ function Home() {
   )
   const [registered, setRegistered] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [allowed, setAllowed] = useState<boolean | null>(null)
-  const [guiding, setGuiding] = useState(false)
+  const [failure, setFailure] = useState<unknown>(null)
+  const error = failure ? errorText(failure) : ''
+  const permission = usePermissionGuide(mac && native.available ? native.screenRecording : null)
+  const permissionError = permission.failed ? errorText('settings') : ''
   const [changing, setChanging] = useState(false)
   const [pending, setPending] = useState(key)
   const [binding, setBinding] = useState(false)
@@ -48,12 +50,12 @@ function Home() {
     if (running.current || !native.available || dialog.current?.open) return
     running.current = true
     setBusy(true)
-    setError('')
+    setFailure(null)
     try {
       await native.start(localStorage.glow !== 'off')
     } catch (e) {
-      if (e === 'permission') setAllowed(false)
-      if (e !== 'busy') setError(errorText(e))
+      if (e === 'permission') void permission.refresh()
+      if (e !== 'busy') setFailure(e)
     } finally {
       running.current = false
       setBusy(false)
@@ -78,50 +80,18 @@ function Home() {
     if (!native.available) return
     const sub = native.listen(
       () => void start(),
-      (e) => setError(errorText(e)),
+      (e) => setFailure(e),
     )
-    sub.then(() => register(key)).catch((e) => setError(errorText(e)))
+    sub.then(() => register(key)).catch((e) => setFailure(e))
     return () => {
       void sub.then((off) => off.forEach((f) => f()))
     }
   }, [])
   useEffect(() => {
-    if (!native.available || !mac) return
-    let active = true
-    const refresh = () =>
-      native
-        .permission()
-        .then((value) => {
-          if (!active) return
-          setAllowed(value)
-          if (value) {
-            setGuiding(false)
-            setError('')
-          }
-        })
-        .catch(() => {
-          if (active) setAllowed(null)
-        })
-    void refresh()
-    window.addEventListener('focus', refresh)
-    const timer = guiding ? window.setInterval(refresh, 1500) : undefined
-    const limit = guiding ? window.setTimeout(() => setGuiding(false), 180000) : undefined
-    return () => {
-      active = false
-      window.removeEventListener('focus', refresh)
-      clearInterval(timer)
-      clearTimeout(limit)
+    if (permission.status === 'granted' || permission.opening) {
+      setFailure((previous: unknown) => (previous === 'permission' ? null : previous))
     }
-  }, [guiding])
-  async function guide() {
-    setError('')
-    try {
-      await native.guide()
-      setGuiding(true)
-    } catch (e) {
-      setError(errorText(e))
-    }
-  }
+  }, [permission.status, permission.opening])
   function openRecorder() {
     setPending(key)
     setKeyError('')
@@ -188,33 +158,27 @@ function Home() {
             <Pencil size={14} />
           </button>
         </div>
-        {mac && (
-          <div className="pref">
-            <Monitor size={18} />
-            <span>{t('屏幕录制权限', 'Screen recording')}</span>
-            <small className={allowed ? 'ok' : ''}>
-              {allowed
-                ? t('已授权', 'Allowed')
-                : allowed === false
-                  ? t('待授权', 'Required')
-                  : t('待检测', 'Unknown')}
-            </small>
-            <button className="guide" onClick={guide} disabled={!native.available}>
-              {allowed ? t('管理权限', 'Manage') : t('去授权', 'Grant access')}
-              <ArrowUpRight size={16} />
-            </button>
-          </div>
-        )}
+        <PermissionRow
+          guide={permission}
+          className="pref"
+          locale={zh ? 'zh' : 'en'}
+          label={t('屏幕录制权限', 'Screen recording')}
+          icon={<Monitor size={18} />}
+          actionIcon={<ArrowUpRight size={16} />}
+        />
       </div>
       <div
         role="status"
-        className={'message' + (error || (!changing && keyError) ? ' failure' : '')}
+        className={
+          'message' + (error || permissionError || (!changing && keyError) ? ' failure' : '')
+        }
       >
         {!native.available
           ? t('请使用 GlowSnip 桌面应用。', 'Open GlowSnip desktop.')
-          : error ||
+          : permissionError ||
+            error ||
             (!changing && keyError) ||
-            (guiding && !allowed
+            (permission.status === 'guiding'
               ? t(
                   '将悬浮条中的应用拖入列表并打开开关。若已开启仍未生效，请退出并重新打开 GlowSnip。',
                   'Drag the app into the list and turn it on. Restart GlowSnip if needed.',

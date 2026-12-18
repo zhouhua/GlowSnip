@@ -38,3 +38,7 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 - Rust 持有原帧、会话版本和已提交的编辑。预览启动时通过二进制 IPC 传一次像素副本，拖动和动画不逐帧传图。React 与 WebView 负责手势、SVG 预览和 CSS 流光。无标注直接裁切，标注由原生 Skia CPU 合成。编辑预览与成图可能存在抗锯齿差异。GPU / SkSL 渲染尚未接入。
 - macOS 使用 ScreenCaptureKit，Windows 暂用 GDI。当前捕获一次只覆盖一个显示器，尚未实现唤起后换屏、内容级识别、历史记录、贴图、长截图、OCR、翻译、AI 和录屏等后续功能。
 - 工程内的山景练习图来自 [GlowSnip 自有 Figma 插画](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-10)。流光使用已有光谱配色，图标见 `public/mark.svg`。直接依赖声明见 [THIRD_PARTY_NOTICES](src-tauri/THIRD_PARTY_NOTICES.txt)。构建不依赖外部设计文件或博客。
+
+## 可复用的权限引导
+
+[permission-guide](packages/permission-guide/README.md) 提供独立的 macOS 浮条、Rust 接口和可选 React 权限行。应用仅接入屏幕录制。调用窗口校验在 `src-tauri/src/main.rs`，主线程调度在 `src-tauri/src/platform.rs`，前端命令在 `src/native.ts`。开发测试不应更改真实授权。

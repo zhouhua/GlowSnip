@@ -190,11 +190,9 @@ dialog footer,
 .pref button {
   margin-left: auto;
 }
-.guide {
-  background: var(--active);
-  color: #5144ce;
-  font-weight: 550;
-  font-size: 13px;
+.pref.mpg-row {
+  --mpg-surface: var(--active);
+  --mpg-secondary: var(--sub);
 }
 .edit-key {
   color: var(--sub);
@@ -292,9 +290,6 @@ dialog .primary {
 @media (prefers-color-scheme: dark) {
   .pref .ok {
     color: #62d4ab;
-  }
-  .guide {
-    color: #c8caff;
   }
   .message.failure,
   dialog [role='alert'] {

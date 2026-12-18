@@ -1,21 +1,68 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
-extern bool gs_chinese(void);
+#import "PermissionGuide.h"
+#ifdef MPG_ACCESSIBILITY
+#import <ApplicationServices/ApplicationServices.h>
+#endif
 
-bool gs_granted(void) { return CGPreflightScreenCaptureAccess(); }
+static NSString *SettingsPane(MPGPermission kind) {
+    switch (kind) {
+    case MPGScreenRecording:
+        return @"Privacy_ScreenCapture";
+#ifdef MPG_ACCESSIBILITY
+    case MPGAccessibility:
+        return @"Privacy_Accessibility";
+#endif
+    }
+    return nil;
+}
 
-// Only the current signed application bundle can be offered to System Settings.
+static bool Granted(MPGPermission kind) {
+    switch (kind) {
+    case MPGScreenRecording:
+        return CGPreflightScreenCaptureAccess();
+#ifdef MPG_ACCESSIBILITY
+    case MPGAccessibility:
+        return AXIsProcessTrusted();
+#endif
+    }
+    return false;
+}
+
+static NSString *Title(MPGPermission kind, BOOL cn) {
+    switch (kind) {
+    case MPGScreenRecording:
+        return cn ? @"开启屏幕录制权限" : @"Allow screen recording";
+#ifdef MPG_ACCESSIBILITY
+    case MPGAccessibility:
+        return cn ? @"开启辅助功能权限" : @"Allow accessibility access";
+#endif
+    }
+    return nil;
+}
+
+static NSString *HostName(void) {
+    NSBundle *host = NSBundle.mainBundle;
+    for (NSString *key in @[ @"CFBundleDisplayName", @"CFBundleName" ]) {
+        NSString *name = [host objectForInfoDictionaryKey:key];
+        if (name.length)
+            return name;
+    }
+    return NSProcessInfo.processInfo.processName;
+}
+
+// Only the current application bundle can be offered to System Settings.
 static NSURL *AppURL(void) {
     NSURL *url = NSBundle.mainBundle.bundleURL;
     return [url.pathExtension.lowercaseString isEqualToString:@"app"] ? url : nil;
 }
 
-@interface GSAppTile : NSView <NSDraggingSource>
+@interface MPGAppTile : NSView <NSDraggingSource>
 @property(nonatomic) BOOL dragging;
 @end
 
-@implementation GSAppTile
+@implementation MPGAppTile
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     return YES;
 }
@@ -43,8 +90,7 @@ static NSURL *AppURL(void) {
     [bundle setString:url.absoluteString forType:NSPasteboardTypeFileURL];
     [bundle setString:url.path forType:NSPasteboardTypeString];
     NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:bundle];
-    [item setDraggingFrame:NSMakeRect(p.x - 24, p.y - 24, 48, 48)
-                  contents:NSApp.applicationIconImage];
+    [item setDraggingFrame:NSMakeRect(p.x - 24, p.y - 24, 48, 48) contents:NSApp.applicationIconImage];
     return item;
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session
@@ -58,14 +104,16 @@ static NSURL *AppURL(void) {
 }
 @end
 
-@interface GSGuide : NSPanel
+@interface MPGGuidePanel : NSPanel
 @property(nonatomic, strong) NSTimer *follow;
-@property(nonatomic, strong) GSAppTile *tile;
-@property(nonatomic) NSInteger ticks;
+@property(nonatomic, strong) MPGAppTile *tile;
+@property(nonatomic) MPGPermission permission;
+@property(nonatomic) NSTimeInterval started;
+- (instancetype)initForPermission:(MPGPermission)permission;
 @property(nonatomic) BOOL seen;
 @end
 
-static GSGuide *guide;
+static MPGGuidePanel *guide;
 
 static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSRect rect) {
     NSTextField *label = [NSTextField labelWithString:s];
@@ -75,15 +123,17 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSRect rect) {
     return label;
 }
 
-@implementation GSGuide
-- (instancetype)init {
+@implementation MPGGuidePanel
+- (instancetype)initForPermission:(MPGPermission)permission {
     self = [super initWithContentRect:NSMakeRect(0, 0, 442, 88)
                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                               backing:NSBackingStoreBuffered
                                 defer:NO];
     if (!self)
         return nil;
-    self.title = @"GlowSnip";
+    self.permission = permission;
+    self.started = NSProcessInfo.processInfo.systemUptime;
+    self.title = HostName();
     self.floatingPanel = YES;
     self.level = NSFloatingWindowLevel;
     self.hidesOnDeactivate = NO;
@@ -101,20 +151,21 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSRect rect) {
     bg.layer.cornerRadius = 15;
     bg.layer.masksToBounds = YES;
     self.contentView = bg;
-    BOOL cn = gs_chinese();
-    self.tile = [[GSAppTile alloc] initWithFrame:NSMakeRect(12, 12, 118, 64)];
+    BOOL cn = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+    self.tile = [[MPGAppTile alloc] initWithFrame:NSMakeRect(12, 12, 118, 64)];
     self.tile.wantsLayer = YES;
     self.tile.layer.cornerRadius = 10;
     self.tile.layer.backgroundColor = [NSColor colorWithSRGBRed:.388 green:.40 blue:.945 alpha:.15].CGColor;
-    NSImageView *icon =
-        [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    NSImageView *icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
     icon.frame = NSMakeRect(5, 12, 40, 40);
     [self.tile addSubview:icon];
-    [self.tile addSubview:Label(@"GlowSnip", 13, YES, NSMakeRect(46, 31, 72, 18))];
+    NSTextField *name = Label(self.title, 13, YES, NSMakeRect(46, 31, 70, 18));
+    name.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.tile.toolTip = self.title;
+    [self.tile addSubview:name];
     [self.tile addSubview:Label(cn ? @"拖到列表" : @"Drag me", 11, NO, NSMakeRect(46, 15, 72, 16))];
     [bg addSubview:self.tile];
-    [bg addSubview:Label(cn ? @"开启屏幕录制权限" : @"Allow screen recording", 14, YES,
-                         NSMakeRect(143, 54, 246, 21))];
+    [bg addSubview:Label(Title(permission, cn), 14, YES, NSMakeRect(143, 54, 246, 21))];
     [bg addSubview:Label(cn ? @"将左侧图标拖入列表，打开对应开关。"
                             : @"Drag the icon into the list and switch it on.",
                          12, NO, NSMakeRect(143, 34, 288, 18))];
@@ -152,7 +203,8 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSRect rect) {
 - (void)tick:(NSTimer *)timer {
     if (self.tile.dragging)
         return;
-    if (++self.ticks > 360 || gs_granted()) {
+    NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - self.started;
+    if (elapsed >= 180 || Granted(self.permission)) {
         [self close];
         return;
     }
@@ -182,14 +234,15 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSRect rect) {
     }
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *candidate in NSScreen.screens) {
-        if (NSPointInRect(NSMakePoint(NSMidX(bounds), NSMidY(bounds)), candidate.frame))
+        if (!NSIsEmptyRect(bounds) &&
+            NSPointInRect(NSMakePoint(NSMidX(bounds), NSMidY(bounds)), candidate.frame))
             screen = candidate;
     }
     NSRect safe = NSInsetRect(screen.visibleFrame, 10, 10);
     CGFloat w = self.frame.size.width, h = self.frame.size.height;
     NSPoint pos;
     if (NSIsEmptyRect(bounds)) {
-        if (self.seen || self.ticks < 4) {
+        if (self.seen || elapsed < 1.8) {
             [self orderOut:nil];
             return;
         }
@@ -209,23 +262,49 @@ static NSTextField *Label(NSString *s, CGFloat size, BOOL bold, NSRect rect) {
 }
 @end
 
-bool gs_permission_guide(void) {
-    NSURL *link = [NSURL
-        URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
-    if (![NSWorkspace.sharedWorkspace openURL:link])
-        return false;
+MPGState MPGReadStatus(MPGPermission permission) {
+    if (!NSThread.isMainThread)
+        return MPGWrongThread;
+    if (!SettingsPane(permission))
+        return MPGUnsupported;
+    if (Granted(permission))
+        return MPGGranted;
+    return guide && guide.permission == permission ? MPGGuiding : MPGRequired;
+}
+
+MPGState MPGOpenSettings(MPGPermission permission) {
+    if (!NSThread.isMainThread)
+        return MPGWrongThread;
+    NSString *pane = SettingsPane(permission);
+    if (!pane)
+        return MPGUnsupported;
+    NSString *link =
+        [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane];
+    if (![NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:link]])
+        return MPGOpenFailed;
     [guide close];
+    if (Granted(permission))
+        return MPGGranted;
     if (!AppURL()) {
-        CGRequestScreenCaptureAccess();
-        return true;
+        if (permission == MPGScreenRecording)
+            CGRequestScreenCaptureAccess();
+        return MPGReadStatus(permission);
     }
-    if (!gs_granted()) {
-        guide = [GSGuide new];
-        guide.follow = [NSTimer scheduledTimerWithTimeInterval:.45
-                                                        target:guide
-                                                      selector:@selector(tick:)
-                                                      userInfo:nil
-                                                       repeats:YES];
-    }
-    return true;
+    guide = [[MPGGuidePanel alloc] initForPermission:permission];
+    if (!guide)
+        return MPGOpenFailed;
+    guide.follow = [NSTimer scheduledTimerWithTimeInterval:.45
+                                                    target:guide
+                                                  selector:@selector(tick:)
+                                                  userInfo:nil
+                                                   repeats:YES];
+    return MPGGuiding;
+}
+
+MPGState MPGDismiss(MPGPermission permission) {
+    if (!NSThread.isMainThread)
+        return MPGWrongThread;
+    if (guide && guide.permission == permission)
+        [guide close];
+    return MPGReadStatus(permission);
 }

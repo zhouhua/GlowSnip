@@ -12,5 +12,11 @@
     "noEmit": true,
     "isolatedModules": true
   },
-  "include": ["src", "tests", "vite.config.ts"]
+  "include": [
+    "src",
+    "tests",
+    "packages/permission-guide/react",
+    "packages/permission-guide/tests",
+    "vite.config.ts"
+  ]
 }
