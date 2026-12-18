@@ -1,0 +1,6 @@
+{
+  "identifier": "main-events",
+  "description": "Receive local shortcut and error events in the launcher",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

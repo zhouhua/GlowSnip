@@ -1,0 +1,37 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type { Region, Point } from './geometry'
+
+export type Source = 'screen' | 'sample' | 'grid'
+export type Meta = {
+  id: number
+  width: number
+  height: number
+  glow: boolean
+  windows: Region[]
+  source: Source
+}
+export type Tool = 'arrow' | 'box' | 'ellipse' | 'pen' | 'cover'
+export type Mark = { tool: Tool; color: number; weight: number; points: Point[] }
+export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
+export type Action =
+  | { op: 'select'; value: Region }
+  | { op: 'draw'; value: Mark }
+  | { op: 'undo' | 'redo' }
+
+export const native = {
+  available: isTauri(),
+  start: (source: Source, glow: boolean) => invoke<void>('begin', { source, glow }),
+  hotkey: (key: string) => invoke<void>('hotkey', { key }),
+  listen: (start: () => void, fail: (e: string) => void) =>
+    Promise.all([listen('capture', start), listen<string>('failure', (e) => fail(e.payload))]),
+  loadFailed: (id: number) => invoke<void>('load_failed', { id }),
+  meta: (id: number) => invoke<Meta>('metadata', { id }),
+  pixels: (id: number) => invoke<ArrayBuffer>('pixels', { id }),
+  reveal: (id: number) => invoke<void>('reveal', { id }),
+  edit: (id: number, revision: number, action: Action) =>
+    invoke<Edit>('edit', { id, revision, action }),
+  export: (id: number, revision: number, save: boolean) =>
+    invoke<void>('export', { id, revision, save }),
+  cancel: (id: number) => invoke<void>('cancel', { id }),
+}

@@ -1,0 +1,510 @@
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  ArrowUpRight,
+  Check,
+  Circle,
+  Download,
+  Pencil,
+  Redo2,
+  RectangleHorizontal,
+  Square,
+  Undo2,
+  X,
+} from 'lucide-react'
+import { native, type Action, type Edit, type Mark, type Meta, type Tool } from './native'
+import {
+  clamp,
+  contains,
+  fit,
+  full,
+  move,
+  position,
+  region,
+  resize,
+  toPixel,
+  type Point,
+  type Region,
+} from './geometry'
+import { errorText, mod, t } from './strings'
+
+type Drag = { start: Point; origin: Region | null; side: string; mark?: Mark }
+const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
+const hex = (c: number) => '#' + c.toString(16).padStart(6, '0')
+const tools = [
+  ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
+  ['ellipse', Circle, t('椭圆', 'Ellipse')],
+  ['arrow', ArrowUpRight, t('箭头', 'Arrow')],
+  ['pen', Pencil, t('画笔', 'Pen')],
+  ['cover', Square, t('实色遮挡', 'Redact')],
+] as const
+function Shape({ mark: m }: { mark: Mark }) {
+  const [x, y] = m.points[0],
+    [a, b] = m.points[m.points.length - 1]
+  const r = region([x, y], [a, b]),
+    color = hex(m.color)
+  const style = {
+    fill: 'none',
+    stroke: color,
+    strokeWidth: m.weight,
+    strokeLinecap: 'round' as const,
+  }
+  const dim = { x: r.x, y: r.y, width: r.w, height: r.h }
+  switch (m.tool) {
+    case 'box':
+      return <rect {...style} {...dim} />
+    case 'cover':
+      return <rect fill={color} {...dim} />
+    case 'ellipse':
+      return <ellipse {...style} cx={r.x + r.w / 2} cy={r.y + r.h / 2} rx={r.w / 2} ry={r.h / 2} />
+    case 'pen':
+      return <polyline {...style} strokeLinejoin="round" points={m.points.join(' ')} />
+    case 'arrow': {
+      const theta = Math.atan2(b - y, a - x),
+        length = Math.min(m.weight * 4.5, Math.hypot(b - y, a - x) * 0.65)
+      const tip = (d: number) =>
+        'M' +
+        a +
+        ' ' +
+        b +
+        'L' +
+        (a - length * Math.cos(theta + d)) +
+        ' ' +
+        (b - length * Math.sin(theta + d))
+      return <path {...style} d={'M' + x + ' ' + y + 'L' + a + ' ' + b + tip(-0.48) + tip(0.48)} />
+    }
+  }
+}
+
+function Magnifier({
+  cursor,
+  point,
+  base,
+}: {
+  cursor: Point
+  point: Point
+  base: HTMLCanvasElement
+}) {
+  const lens = useRef<HTMLCanvasElement>(null)
+  const [x, y] = point,
+    [a, b] = cursor
+  const [color, setColor] = useState('')
+  useEffect(() => {
+    const ctx = lens.current!.getContext('2d')!
+    ctx.imageSmoothingEnabled = false
+    ctx.fillStyle = '#222'
+    ctx.fillRect(0, 0, 120, 120)
+    ctx.drawImage(base, x - 7, y - 7, 15, 15, 0, 0, 120, 120)
+    const [red, g, blue] = ctx.getImageData(60, 60, 1, 1).data
+    setColor(hex((red << 16) + (g << 8) + blue).toUpperCase())
+  }, [base, x, y])
+  return (
+    <div
+      className="lens"
+      style={{
+        left: a + 164 < innerWidth ? a + 18 : a - 156,
+        top: b + 198 < innerHeight ? b + 18 : b - 193,
+      }}
+    >
+      <canvas ref={lens} width="120" height="120" />
+      <div className="mesh" />
+      <div>
+        <span style={{ background: color }} />
+        {color}
+      </div>
+      <div>
+        X {x}　Y {y}
+      </div>
+    </div>
+  )
+}
+
+export function Editor({ id }: { id: number }) {
+  const [meta, setMeta] = useState<Meta>()
+  const [data, setData] = useState<Edit>({ region: null, marks: [], revision: 0, redo: false })
+  const [size, setSize] = useState([innerWidth, innerHeight])
+  const [cursor, setCursor] = useState<Point>()
+  const [hover, setHover] = useState<Region>()
+  const [draft, setDraft] = useState<Region>()
+  const [drag, setDrag] = useState<Drag>()
+  const [tool, setTool] = useState<Tool>()
+  const [weight, setWeight] = useState(3)
+  const [color, setColor] = useState(palette[0])
+  const [glow, setGlow] = useState(true)
+  const [error, setError] = useState('')
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const locked = useRef(false)
+  const [width, height] = size
+  const view = meta
+    ? fit(meta, width, height, meta.source === 'screen')
+    : { x: 0, y: 0, w: 1, h: 1 }
+  const sx = (meta?.width ?? 1) / view.w,
+    sy = (meta?.height ?? 1) / view.h
+  const selected = draft ?? data.region ?? hover
+  const rect = selected
+    ? {
+        x: view.x + selected.x / sx,
+        y: view.y + selected.y / sy,
+        w: selected.w / sx,
+        h: selected.h / sy,
+      }
+    : undefined
+  const bar = rect ? position(rect, width, height, !!tool) : null
+  const style = { left: view.x, top: view.y, width: view.w, height: view.h }
+  const project = (x: number, y: number) => toPixel([x, y], view, meta!)
+  const hideTools = !!drag || !data.region
+  const close = () => {
+    if (!locked.current) void native.cancel(id)
+  }
+  useEffect(() => {
+    async function ready() {
+      const details = await native.meta(id)
+      const raw = await native.pixels(id)
+      const base = canvas.current!
+      base.width = details.width
+      base.height = details.height
+      base
+        .getContext('2d')!
+        .putImageData(new ImageData(new Uint8ClampedArray(raw), base.width, base.height), 0, 0)
+      setMeta(details)
+      setGlow(details.glow)
+      await native.reveal(id)
+    }
+    const measure = () => setSize([innerWidth, innerHeight])
+    window.addEventListener('resize', measure)
+    ready().catch(() => native.loadFailed(id))
+    return () => window.removeEventListener('resize', measure)
+  }, [id])
+
+  async function apply(action: Action) {
+    if (locked.current) return
+    locked.current = true
+    setError('')
+    try {
+      const next = await native.edit(id, data.revision, action)
+      setData(next)
+      if (!next.region) {
+        setTool(undefined)
+        setHover(undefined)
+      }
+    } catch (e) {
+      if (e !== 'empty') setError(errorText(e))
+    } finally {
+      setDraft(undefined)
+      setDrag(undefined)
+      locked.current = false
+    }
+  }
+  async function output(save: boolean) {
+    if (!data.region || drag || locked.current) return
+    locked.current = true
+    setError('')
+    try {
+      await native.export(id, data.revision, save)
+    } catch (e) {
+      if (e !== 'dismissed') setError(errorText(e))
+    } finally {
+      locked.current = false
+    }
+  }
+  function candidates(p: Point) {
+    return [...meta!.windows.filter((r) => contains(r, p)), full(meta!)]
+  }
+  function start(e: PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || !meta || locked.current || drag) return
+    const p = project(e.clientX, e.clientY)
+    const side = (e.target as HTMLElement).dataset.side ?? ''
+    const origin = data.region
+    if (!side && !contains(view, [e.clientX, e.clientY])) return
+    if (origin && !side && !contains(origin, p)) return
+    const mark =
+      tool && !side
+        ? { tool, color, weight: Math.max(1, Math.round(weight * sx)), points: [p, p] }
+        : undefined
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setDrag({ start: p, origin, side, mark })
+    setCursor([e.clientX, e.clientY])
+    setError('')
+  }
+  function update(e: PointerEvent<HTMLDivElement>, done = false) {
+    if (!meta || locked.current) return
+    const p = project(e.clientX, e.clientY)
+    if (!drag) {
+      if (!data.region && !done) {
+        const inView = contains(view, [e.clientX, e.clientY])
+        setCursor(inView ? [e.clientX, e.clientY] : undefined)
+        setHover(inView ? candidates(p)[0] : undefined)
+      }
+      return
+    }
+    const {
+      start: [x, y],
+      origin,
+      side,
+      mark,
+    } = drag
+    if (mark) {
+      const r = origin!
+      const q: Point = [clamp(p[0], r.x, r.x + r.w), clamp(p[1], r.y, r.y + r.h)]
+      const m = {
+        ...mark,
+        points: mark.tool === 'pen' ? [...mark.points.slice(0, 32767), q] : [drag.start, q],
+      }
+      if (done) {
+        if (
+          (x === q[0] && y === q[1] && mark.tool !== 'pen') ||
+          (mark.tool === 'cover' && (x === q[0] || y === q[1]))
+        )
+          setDrag(undefined)
+        else void apply({ op: 'draw', value: m })
+      } else setDrag({ ...drag, mark: m })
+      return
+    }
+    setCursor([e.clientX, e.clientY])
+    let box = origin
+      ? side
+        ? resize(origin, side, p)
+        : move(origin, p[0] - x, p[1] - y, meta)
+      : region(drag.start, p)
+    if (!box.w || !box.h) {
+      if (!done) return
+      if (!box.w && !box.h) box = hover ?? candidates(p)[0]
+      else {
+        setDrag(undefined)
+        setDraft(undefined)
+        return
+      }
+    }
+    setDraft(box)
+    if (done) void apply({ op: 'select', value: box })
+  }
+  function abortDrag() {
+    if (!locked.current) {
+      setDrag(undefined)
+      setDraft(undefined)
+    }
+  }
+  useEffect(() => {
+    function keys(e: KeyboardEvent) {
+      if (e.isComposing || !meta) return
+      const k = e.key.toLowerCase(),
+        cmd = e.ctrlKey || e.metaKey
+      if (k === 'escape') {
+        e.preventDefault()
+        close()
+        return
+      }
+      if (drag || locked.current) return
+      if (k === 'enter' || (cmd && ['c', 's'].includes(k))) {
+        e.preventDefault()
+        void output(k === 's')
+        return
+      }
+      if (k === 'g' && !cmd) setGlow(!glow)
+      if (cmd && k === 'a') {
+        e.preventDefault()
+        void apply({ op: 'select', value: full(meta) })
+        return
+      }
+      if (cmd && k === 'z') {
+        e.preventDefault()
+        void apply({ op: e.shiftKey ? 'redo' : 'undo' })
+        return
+      }
+      if (data.region && k.startsWith('arrow')) {
+        e.preventDefault()
+        const d = e.shiftKey ? 10 : 1
+        void apply({
+          op: 'select',
+          value: move(
+            data.region,
+            d * (Number(k === 'arrowright') - Number(k === 'arrowleft')),
+            d * (Number(k === 'arrowdown') - Number(k === 'arrowup')),
+            meta,
+          ),
+        })
+      }
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  })
+  const point = cursor && meta ? project(...cursor) : undefined
+  return (
+    <div
+      className="editor"
+      onContextMenu={(e) => {
+        e.preventDefault()
+        if (tool) {
+          abortDrag()
+          setTool(undefined)
+        } else close()
+      }}
+    >
+      <div
+        className="stage"
+        onPointerDown={start}
+        onPointerMove={(e) => update(e)}
+        onPointerUp={(e) => update(e, true)}
+        onPointerCancel={abortDrag}
+        onDoubleClick={() => {
+          if (!tool) void output(false)
+        }}
+        onWheel={(e) => {
+          if (data.region || !hover || drag || !meta) return
+          const options = candidates(project(e.clientX, e.clientY))
+          const index = options.findIndex(
+            (q) => q.x === hover.x && q.y === hover.y && q.w === hover.w && q.h === hover.h,
+          )
+          setHover(options[clamp(index + Math.sign(e.deltaY), 0, options.length - 1)])
+        }}
+      >
+        <canvas ref={canvas} className="pixels" style={style} />
+        {meta && (
+          <svg
+            className="marks"
+            style={style}
+            viewBox={'0 0 ' + meta.width + ' ' + meta.height}
+            preserveAspectRatio="none"
+          >
+            {data.region && (
+              <clipPath id="crop">
+                <rect
+                  x={data.region.x}
+                  y={data.region.y}
+                  width={data.region.w}
+                  height={data.region.h}
+                />
+              </clipPath>
+            )}
+            <g clipPath="url(#crop)">
+              {data.marks.map((m, i) => (
+                <Shape mark={m} key={i} />
+              ))}
+              {drag?.mark && <Shape mark={drag.mark} />}
+            </g>
+          </svg>
+        )}
+        {!rect && <div className="shade" />}
+        {rect && selected && (
+          <div
+            className={
+              'spot ' +
+              (glow ? 'glow' : 'plain') +
+              (tool || (!data.region && !drag) ? ' quiet' : '') +
+              (data.region && !tool ? ' movable' : '')
+            }
+            style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+          >
+            <div className="light" />
+            <span
+              className="tag"
+              style={{ top: rect.y < 34 ? 6 : -34, left: clamp(rect.x, 4, width - 178) - rect.x }}
+            >
+              {selected.w} × {selected.h}　@{+sx.toFixed(2)}x
+            </span>
+            {!hideTools &&
+              ['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w'].map((side) => (
+                <i
+                  key={side}
+                  data-side={side}
+                  className={'grip ' + side + (rect.w < 42 || rect.h < 42 ? ' tiny' : '')}
+                  style={{ cursor: side + '-resize' }}
+                />
+              ))}
+          </div>
+        )}
+      </div>
+      {meta && point && cursor && canvas.current && (!data.region || drag?.side) && (
+        <Magnifier
+          cursor={cursor}
+          point={[Math.min(point[0], meta.width - 1), Math.min(point[1], meta.height - 1)]}
+          base={canvas.current}
+        />
+      )}
+      {meta && !data.region && !drag && (
+        <div className="hint">
+          {meta.source === 'screen'
+            ? t('单击选窗 · 拖动框选', 'Click a window · Drag to select')
+            : t('练习模式 · 拖动框选', 'Practice · Drag to select')}
+          　 {mod}+A {t('全选', 'All')}　 Esc {t('退出', 'Exit')}
+        </div>
+      )}
+      {!hideTools && bar && (
+        <div className="toolbar" style={{ left: bar.left, top: bar.top }}>
+          {tools.map(([kind, Icon, title]) => (
+            <button
+              key={kind}
+              title={title}
+              aria-label={title}
+              aria-pressed={tool === kind}
+              onClick={() => {
+                setTool(tool === kind ? undefined : kind)
+                if (kind === 'cover') setColor(palette[5])
+              }}
+            >
+              <Icon fill={kind === 'cover' ? 'currentColor' : 'none'} />
+            </button>
+          ))}
+          <b />
+          <button title={t('撤销', 'Undo')} onClick={() => apply({ op: 'undo' })}>
+            <Undo2 />
+          </button>
+          <button
+            disabled={!data.redo}
+            title={t('重做', 'Redo')}
+            onClick={() => apply({ op: 'redo' })}
+          >
+            <Redo2 />
+          </button>
+          <b />
+          <button title={t('保存 PNG', 'Save PNG')} onClick={() => output(true)}>
+            <Download />
+          </button>
+          <button title={t('取消', 'Cancel')} onClick={close}>
+            <X />
+          </button>
+          <button
+            className="complete"
+            title={t('复制并完成', 'Copy and finish')}
+            onClick={() => output(false)}
+          >
+            <Check />
+          </button>
+          {tool && (
+            <div className="properties" style={{ top: bar.panelTop }}>
+              {tool !== 'cover' && (
+                <>
+                  {[2, 3, 6].map((n) => (
+                    <button
+                      key={n}
+                      title={n + ' px'}
+                      aria-pressed={weight === n}
+                      onClick={() => setWeight(n)}
+                    >
+                      <i style={{ width: n * 1.9, height: n * 1.9 }} />
+                    </button>
+                  ))}
+                  <b />
+                </>
+              )}
+              {palette.map((n) => (
+                <button
+                  key={n}
+                  title={hex(n)}
+                  aria-pressed={n === color}
+                  onClick={() => setColor(n)}
+                >
+                  <i style={{ background: hex(n) }} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="hint">
+          {error}
+        </div>
+      )}
+    </div>
+  )
+}

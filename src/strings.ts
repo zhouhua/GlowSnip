@@ -1,0 +1,30 @@
+export const zh = navigator.language.toLowerCase().startsWith('zh')
+export const t = (cn: string, en: string) => (zh ? cn : en)
+export const mac = /Mac/.test(navigator.platform)
+export const mod = mac ? '⌘' : 'Ctrl'
+export const errorText = (err: unknown) => {
+  switch (String(err)) {
+    case 'permission':
+      return t(
+        '请在系统设置的「隐私与安全性 → 屏幕与系统音频录制」允许 GlowSnip，必要时重启应用。',
+        'Allow GlowSnip under System Settings → Privacy & Security → Screen Recording. Restart the app if needed.',
+      )
+    case 'shortcut':
+      return t('快捷键不可用，请换一个组合。', 'Shortcut unavailable. Choose another key.')
+    case 'window':
+      return t('无法打开选区，请重试。', 'Cannot open the selection. Try again.')
+    case 'copy':
+      return t('无法写入剪贴板，请重试或保存文件。', 'Clipboard unavailable. Retry or save a file.')
+    case 'save':
+      return t('写入失败，请换一个位置。', 'Cannot write here. Choose a different location.')
+    case 'stale':
+      return t('选区已经改变，请重试。', 'Selection changed. Please retry.')
+    case 'capture':
+      return t(
+        '屏幕捕获失败，请检查权限和显示器连接。',
+        'Capture failed. Check permissions and connected displays.',
+      )
+    default:
+      return t('操作未成功，请重试。', 'Could not complete the action. Please retry.')
+  }
+}

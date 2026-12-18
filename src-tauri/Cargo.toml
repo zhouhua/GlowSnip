@@ -5,19 +5,20 @@ edition = "2021"
 build = "build.rs"
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png","macos-private-api"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+skia-safe = "=0.159.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = "3"
 rfd = { version = "0.15", default-features = false }
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Globalization"] }
 
 [profile.dev]
 debug = 0
@@ -25,3 +26,7 @@ incremental = false
 
 [profile.release]
 strip = true
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+smoke-test = []

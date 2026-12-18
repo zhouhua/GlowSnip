@@ -1,0 +1,190 @@
+use crate::session::{Region, Result};
+use image::RgbaImage;
+
+pub struct Capture {
+    pub image: RgbaImage,
+    pub windows: Vec<Region>,
+    #[cfg(target_os = "macos")]
+    pub display: u32,
+    #[cfg(windows)]
+    pub origin: (i32, i32),
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::ffi::c_void;
+    type Receive = extern "C" fn(*mut c_void, u32, u32, *const u8, *const Region, usize, u32);
+    extern "C" {
+        fn gs_capture(ctx: *mut c_void, receive: Receive) -> i32;
+        fn gs_chinese() -> bool;
+        fn gs_position(handle: *mut c_void, display: u32) -> bool;
+    }
+    extern "C" fn receive(
+        ctx: *mut c_void,
+        w: u32,
+        h: u32,
+        pixels: *const u8,
+        boxes: *const Region,
+        count: usize,
+        display: u32,
+    ) {
+        // Both slices belong to the synchronous Objective-C callback.
+        unsafe {
+            let raw = std::slice::from_raw_parts(pixels, w as usize * h as usize * 4);
+            let windows = std::slice::from_raw_parts(boxes, count).to_vec();
+            let dest = &mut *ctx.cast::<Option<Capture>>();
+            *dest = RgbaImage::from_raw(w, h, raw.to_vec()).map(|image| Capture {
+                image,
+                windows,
+                display,
+            });
+        }
+    }
+    pub fn chinese() -> bool {
+        unsafe { gs_chinese() }
+    }
+    pub fn capture() -> Result<Capture> {
+        let mut result: Option<Capture> = None;
+        match unsafe { gs_capture(std::ptr::addr_of_mut!(result).cast(), receive) } {
+            0 => result.ok_or("capture"),
+            1 => Err("permission"),
+            _ => Err("capture"),
+        }
+    }
+    pub fn place(window: &tauri::WebviewWindow, display: u32) -> Result<()> {
+        let w = window.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let ok = w
+                    .ns_window()
+                    .is_ok_and(|handle| unsafe { gs_position(handle, display) });
+                let _ = tx.send(ok);
+            })
+            .map_err(|_| "window")?;
+        if rx.recv_timeout(std::time::Duration::from_secs(4)) == Ok(true) {
+            Ok(())
+        } else {
+            Err("window")
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+pub use mac::*;
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::ptr::{copy_nonoverlapping, null_mut};
+    use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+    pub fn chinese() -> bool {
+        unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() & 0x03ff == 4 }
+    }
+    struct Candidates {
+        screen: RECT,
+        windows: Vec<Region>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, ctx: LPARAM) -> i32 {
+        let list = &mut *(ctx as *mut Candidates);
+        if list.windows.len() >= 128 {
+            return 0;
+        }
+        let mut r = RECT::default();
+        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && GetWindowRect(hwnd, &mut r) != 0 {
+            let b = list.screen;
+            let x = r.left.max(b.left);
+            let y = r.top.max(b.top);
+            let w = r.right.min(b.right) - x;
+            let h = r.bottom.min(b.bottom) - y;
+            if w >= 12 && h >= 12 {
+                list.windows.push(Region {
+                    x: (x - b.left) as _,
+                    y: (y - b.top) as _,
+                    w: w as _,
+                    h: h as _,
+                })
+            }
+        }
+        1
+    }
+    pub fn capture() -> Result<Capture> {
+        unsafe {
+            let mut cursor = POINT::default();
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as _,
+                ..Default::default()
+            };
+            if GetCursorPos(&mut cursor) == 0
+                || GetMonitorInfoW(
+                    MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
+                    &mut info,
+                ) == 0
+            {
+                return Err("capture");
+            }
+            let b = info.rcMonitor;
+            let w = b.right - b.left;
+            let h = b.bottom - b.top;
+            if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 64000000 {
+                return Err("capture");
+            }
+            let mut bmp = BITMAPINFO::default();
+            bmp.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as _,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            };
+            let dc = GetDC(null_mut());
+            if dc.is_null() {
+                return Err("capture");
+            }
+            let dest = CreateCompatibleDC(dc);
+            let mut data = null_mut();
+            let dib = CreateDIBSection(dc, &bmp, DIB_RGB_COLORS, &mut data, null_mut(), 0);
+            let mut image = RgbaImage::new(w as u32, h as u32);
+            let mut ok = false;
+            if !dest.is_null() && !dib.is_null() && !data.is_null() {
+                let old = SelectObject(dest, dib);
+                if !old.is_null() {
+                    ok = BitBlt(dest, 0, 0, w, h, dc, b.left, b.top, SRCCOPY | CAPTUREBLT) != 0;
+                    GdiFlush();
+                    if ok {
+                        copy_nonoverlapping(data.cast::<u8>(), image.as_mut_ptr(), image.len());
+                    }
+                    SelectObject(dest, old);
+                }
+            }
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            if !dest.is_null() {
+                DeleteDC(dest);
+            }
+            ReleaseDC(null_mut(), dc);
+            if !ok {
+                return Err("capture");
+            }
+            for p in image.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+            let mut list = Candidates {
+                screen: b,
+                windows: vec![],
+            };
+            EnumWindows(Some(each), std::ptr::addr_of_mut!(list) as LPARAM);
+            Ok(Capture {
+                image,
+                windows: list.windows,
+                origin: (b.left, b.top),
+            })
+        }
+    }
+}
+#[cfg(windows)]
+pub use win::*;

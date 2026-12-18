@@ -1,1 +1,472 @@
-fn main(){}
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod platform;
+mod session;
+#[cfg(feature = "smoke-test")]
+mod smoke;
+
+use session::{Action, Edit, Region, Result, Session};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
+};
+use tauri::{
+    ipc::Response, AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+#[derive(serde::Serialize, Clone)]
+struct Meta {
+    id: u64,
+    width: u32,
+    height: u32,
+    windows: Vec<Region>,
+    glow: bool,
+    source: Source,
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    Screen,
+    Sample,
+    Grid,
+}
+struct Active {
+    data: Session,
+    meta: Meta,
+    #[cfg(target_os = "macos")]
+    display: u32,
+    #[cfg(windows)]
+    origin: (i32, i32),
+}
+#[derive(Default)]
+struct Desktop {
+    next: AtomicU64,
+    starting: std::sync::atomic::AtomicBool,
+    current: Mutex<Option<Active>>,
+    shortcut: Mutex<Option<String>>,
+}
+impl Desktop {
+    fn access<T>(
+        &self,
+        label: &str,
+        id: u64,
+        read: impl FnOnce(&mut Active) -> Result<T>,
+    ) -> Result<T> {
+        if label != format!("capture-{id}") {
+            return Err("denied");
+        }
+        let mut slot = self.current.lock().map_err(|_| "session")?;
+        let s = slot.as_mut().filter(|s| s.data.id == id).ok_or("stale")?;
+        read(s)
+    }
+    fn release(&self, id: u64) -> bool {
+        if let Ok(mut slot) = self.current.lock() {
+            if slot.as_ref().is_some_and(|s| s.data.id == id) {
+                slot.take();
+                return true;
+            }
+        }
+        false
+    }
+}
+fn home(w: &WebviewWindow) -> Result<()> {
+    if w.label() == "main" {
+        Ok(())
+    } else {
+        Err("denied")
+    }
+}
+fn show_home(app: &AppHandle) {
+    if cfg!(feature = "smoke-test") {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn open_session(app: &AppHandle, source: Source, glow: bool) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let cap = match source {
+        Source::Screen => platform::capture()?,
+        _ => platform::Capture {
+            image: if source == Source::Grid {
+                session::calibration()
+            } else {
+                image::load_from_memory(include_bytes!("../../public/ridges.png"))
+                    .map_err(|_| "render")?
+                    .into_rgba8()
+            },
+            windows: vec![],
+            #[cfg(target_os = "macos")]
+            display: 0,
+            #[cfg(windows)]
+            origin: (0, 0),
+        },
+    };
+    let (width, height) = cap.image.dimensions();
+    let meta = Meta {
+        id,
+        width,
+        height,
+        glow,
+        source,
+        windows: cap
+            .windows
+            .into_iter()
+            .filter(|r| r.inside(width, height))
+            .collect(),
+    };
+    let entry = Active {
+        data: Session::new(id, cap.image),
+        meta,
+        #[cfg(target_os = "macos")]
+        display: cap.display,
+        #[cfg(windows)]
+        origin: cap.origin,
+    };
+    *state.current.lock().map_err(|_| "session")? = Some(entry);
+    let label = format!("capture-{id}");
+    let builder = WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(format!("index.html?capture={id}").into()),
+    )
+    .title("GlowSnip")
+    .visible(false)
+    .focused(false)
+    .decorations(false)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .disable_drag_drop_handler();
+    let editor = builder.inner_size(848., 744.).build();
+    let Ok(editor) = editor else {
+        state.release(id);
+        return Err("window");
+    };
+    let handle = app.clone();
+    editor.on_window_event(move |e| {
+        if matches!(e, tauri::WindowEvent::Destroyed) && handle.state::<Desktop>().release(id) {
+            show_home(&handle)
+        }
+    });
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        if let Some(w) = handle.get_webview_window(&label) {
+            if !w.is_visible().unwrap_or(true) && handle.state::<Desktop>().release(id) {
+                let _ = w.destroy();
+                show_home(&handle);
+                let _ = handle.emit_to("main", "failure", "window");
+            }
+        }
+    });
+    Ok(())
+}
+#[tauri::command]
+async fn begin(window: WebviewWindow, source: Source, glow: bool) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let app = window.app_handle().clone();
+    let state = app.state::<Desktop>();
+    if state.starting.swap(true, Ordering::SeqCst) {
+        return Err("busy");
+    }
+    let task = || -> Result<()> {
+        if state.current.lock().map_err(|_| "session")?.is_some() {
+            return Err("busy");
+        }
+        if window.is_visible().map_err(|_| "window")? {
+            window.hide().map_err(|_| "window")?;
+            if source == Source::Screen {
+                // Allow the compositor to remove our launcher before freezing the display.
+                std::thread::sleep(std::time::Duration::from_millis(90));
+            }
+        }
+        let r = open_session(&app, source, glow);
+        if r.is_err() {
+            show_home(&app)
+        }
+        r
+    };
+    let result = task();
+    state.starting.store(false, Ordering::SeqCst);
+    result
+}
+#[tauri::command]
+fn metadata(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<Meta> {
+    state.access(window.label(), id, |a| Ok(a.meta.clone()))
+}
+#[tauri::command]
+async fn pixels(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<Response> {
+    state.access(window.label(), id, |a| {
+        Ok(Response::new(a.data.image.as_raw().clone()))
+    })
+}
+#[tauri::command]
+async fn reveal(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<()> {
+    #[cfg(feature = "smoke-test")]
+    if cfg!(feature = "smoke-test") {
+        state.access(window.label(), id, |_| Ok(()))?;
+        #[cfg(target_os = "macos")]
+        {
+            // Exercise AppKit positioning without ever presenting a capture window.
+            platform::place(&window, 0)?;
+            window
+                .set_size(tauri::LogicalSize::new(848., 744.))
+                .map_err(|_| "window")?;
+        }
+        return window.eval(include_str!("smoke.js")).map_err(|_| "window");
+    }
+    #[cfg(target_os = "macos")]
+    platform::place(
+        &window,
+        state.access(window.label(), id, |a| Ok(a.display))?,
+    )?;
+    #[cfg(windows)]
+    {
+        let ((x, y), meta) =
+            state.access(window.label(), id, |a| Ok((a.origin, a.meta.clone())))?;
+        if meta.source == Source::Screen {
+            window
+                .set_position(tauri::PhysicalPosition::new(x, y))
+                .map_err(|_| "window")?;
+            window
+                .set_size(tauri::PhysicalSize::new(meta.width, meta.height))
+                .map_err(|_| "window")?;
+        } else {
+            window.set_fullscreen(true).map_err(|_| "window")?;
+        }
+    }
+    window.show().map_err(|_| "window")?;
+    window.set_focus().map_err(|_| "window")
+}
+#[tauri::command]
+fn edit(
+    window: WebviewWindow,
+    id: u64,
+    revision: u64,
+    action: Action,
+    state: State<Desktop>,
+) -> Result<Edit> {
+    state.access(window.label(), id, |a| a.data.apply(revision, action))
+}
+
+fn finish(window: &WebviewWindow, id: u64, state: &Desktop, restore: bool) -> Result<()> {
+    if window.label() != format!("capture-{id}") || !state.release(id) {
+        return Err("stale");
+    }
+    let _ = window.hide();
+    if window.destroy().is_err() {
+        return Err("window");
+    }
+    if restore {
+        show_home(window.app_handle())
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn cancel(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<()> {
+    let restore = state.access(window.label(), id, |a| Ok(a.meta.source != Source::Screen))?;
+    #[cfg(feature = "smoke-test")]
+    if cfg!(feature = "smoke-test") {
+        finish(&window, id, &state, false)?;
+        let clean = id == 3
+            && smoke::DIALOG_DISMISSED.load(Ordering::SeqCst)
+            && state.current.lock().map_err(|_| "session")?.is_none();
+        println!("cancel released session {id}: {clean}");
+        window.app_handle().exit(if clean { 0 } else { 1 });
+        return Ok(());
+    }
+    finish(&window, id, &state, restore)
+}
+#[tauri::command]
+async fn export(
+    window: WebviewWindow,
+    id: u64,
+    revision: u64,
+    save: bool,
+    state: State<'_, Desktop>,
+) -> Result<()> {
+    let (out, restore) = state.access(window.label(), id, |a| {
+        Ok((a.data.render(revision)?, a.meta.source != Source::Screen))
+    })?;
+    #[cfg(feature = "smoke-test")]
+    if cfg!(feature = "smoke-test") {
+        if save {
+            smoke::DIALOG_DISMISSED.store(true, Ordering::SeqCst);
+            return Err("dismissed");
+        }
+        return smoke::verify(&window, id, &state, out);
+    }
+    if save {
+        let dest = rfd::AsyncFileDialog::new()
+            .set_parent(&window)
+            .set_file_name("GlowSnip.png")
+            .add_filter("PNG", &["png"])
+            .save_file()
+            .await
+            .ok_or("dismissed")?;
+        let bytes = session::png(&out)?;
+        state.access(window.label(), id, |a| {
+            if a.data.edit.revision != revision {
+                return Err("stale");
+            }
+            std::fs::write(dest.path(), bytes).map_err(|_| "save")
+        })?;
+    } else {
+        state.access(window.label(), id, |a| {
+            if a.data.edit.revision != revision {
+                return Err("stale");
+            }
+            let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
+            cb.set_image(arboard::ImageData {
+                width: out.width() as _,
+                height: out.height() as _,
+                bytes: out.as_raw().into(),
+            })
+            .map_err(|_| "copy")
+        })?;
+    }
+    finish(&window, id, &state, restore)
+}
+#[tauri::command]
+async fn hotkey(window: WebviewWindow, key: String, state: State<'_, Desktop>) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    if !["A", "S", "X", "G"].contains(&key.as_str()) {
+        return Err("invalid");
+    }
+    let mut active = state.shortcut.lock().map_err(|_| "shortcut")?;
+    let next = format!("CommandOrControl+Shift+{key}");
+    if active.as_ref() == Some(&next) {
+        return Ok(());
+    }
+    window
+        .global_shortcut()
+        .on_shortcut(next.as_str(), |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app.emit_to("main", "capture", ());
+            }
+        })
+        .map_err(|_| "shortcut")?;
+    if let Some(old) = active.as_ref() {
+        if window.global_shortcut().unregister(old.as_str()).is_err() {
+            let _ = window.global_shortcut().unregister(next.as_str());
+            return Err("shortcut");
+        }
+    }
+    *active = Some(next);
+    Ok(())
+}
+#[tauri::command]
+async fn load_failed(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<()> {
+    let app = window.app_handle().clone();
+    finish(&window, id, &state, true)?;
+    let _ = app.emit_to("main", "failure", "window");
+    Ok(())
+}
+fn main() {
+    let mut context = tauri::generate_context!();
+    if cfg!(feature = "smoke-test") {
+        context.config_mut().identifier.push_str(".smoke");
+    }
+    tauri::Builder::default()
+        .manage(Desktop::default())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            begin,
+            metadata,
+            pixels,
+            reveal,
+            edit,
+            cancel,
+            export,
+            hotkey,
+            load_failed
+        ])
+        .setup(|app| {
+            #[cfg(feature = "smoke-test")]
+            if cfg!(feature = "smoke-test") {
+                return smoke::start(app);
+            }
+            use tauri::menu::{Menu, MenuItem};
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let cn = platform::chinese();
+            let item = |id: &str, zh: &str, en: &str| {
+                MenuItem::with_id(app, id, if cn { zh } else { en }, true, None::<&str>)
+            };
+            let capture = item("capture", "截图", "Capture")?;
+            let open = item("open", "打开 GlowSnip", "Open GlowSnip")?;
+            let quit = item("quit", "退出", "Quit")?;
+            let menu = Menu::with_items(app, &[&capture, &open, &quit])?;
+            tauri::tray::TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .show_menu_on_right_click(true)
+                .on_menu_event(|app, e| match e.id().as_ref() {
+                    "capture" => {
+                        let _ = app.emit_to("main", "capture", ());
+                    }
+                    "open" => show_home(app),
+                    "quit" => app.exit(0),
+                    _ => (),
+                })
+                .build(app)?;
+            let home =
+                WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+            home.show()?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .run(context)
+        .expect("GlowSnip startup failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn session_is_owned_by_one_window_and_cannot_be_revived() {
+        let state = Desktop::default();
+        let entry = Active {
+            data: Session::new(42, image::RgbaImage::new(1, 1)),
+            meta: Meta {
+                id: 42,
+                width: 1,
+                height: 1,
+                glow: true,
+                windows: vec![],
+                source: Source::Grid,
+            },
+            #[cfg(target_os = "macos")]
+            display: 0,
+            #[cfg(windows)]
+            origin: (0, 0),
+        };
+        *state.current.lock().unwrap() = Some(entry);
+        assert_eq!(state.access("main", 42, |_| Ok(())), Err("denied"));
+        assert_eq!(state.access("capture-41", 41, |_| Ok(())), Err("stale"));
+        assert!(!state.release(41));
+        assert_eq!(state.access("capture-42", 42, |a| Ok(a.data.id)), Ok(42));
+        assert!(state.release(42));
+        assert_eq!(state.access("capture-42", 42, |_| Ok(())), Err("stale"));
+    }
+}

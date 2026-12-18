@@ -1,0 +1,49 @@
+export type Point = [number, number]
+export type Region = { x: number; y: number; w: number; h: number }
+export type Surface = { width: number; height: number }
+export const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max)
+export const full = ({ width, height }: Surface): Region => ({ x: 0, y: 0, w: width, h: height })
+export const contains = (r: Region, [x, y]: Point) =>
+  x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+export function toPixel([x, y]: Point, view: Region, image: Surface): Point {
+  return [
+    clamp(Math.round(((x - view.x) * image.width) / view.w), 0, image.width),
+    clamp(Math.round(((y - view.y) * image.height) / view.h), 0, image.height),
+  ]
+}
+export function region([x, y]: Point, [a, b]: Point): Region {
+  return { x: Math.min(x, a), y: Math.min(y, b), w: Math.abs(x - a), h: Math.abs(y - b) }
+}
+export function move(r: Region, dx: number, dy: number, s: Surface): Region {
+  return { ...r, x: clamp(r.x + dx, 0, s.width - r.w), y: clamp(r.y + dy, 0, s.height - r.h) }
+}
+export function resize(r: Region, side: string, [a, b]: Point): Region {
+  const x = side.includes('w') ? Math.min(r.x + r.w - 1, a) : r.x
+  const y = side.includes('n') ? Math.min(r.y + r.h - 1, b) : r.y
+  return {
+    x,
+    y,
+    w: side.includes('e') ? Math.max(1, a - x) : r.x + r.w - x,
+    h: side.includes('s') ? Math.max(1, b - y) : r.y + r.h - y,
+  }
+}
+export function fit({ width, height }: Surface, w: number, h: number, screen: boolean): Region {
+  if (screen) return { x: 0, y: 0, w, h }
+  const scale = Math.min((w - 48) / width, (h - 144) / height)
+  return {
+    x: (w - width * scale) / 2,
+    y: (h - height * scale) / 2,
+    w: width * scale,
+    h: height * scale,
+  }
+}
+export function position(r: Region, w: number, h: number, panel: boolean) {
+  const top = r.y + r.h + 8
+  const above = top + 40 > h && r.y >= 48
+  const y = above ? r.y - 48 : top + 40 <= h ? top : h - 50
+  return {
+    left: clamp(r.x + r.w - 344, 4, Math.max(4, w - 348)),
+    top: y,
+    panelTop: panel && (above || y + 92 > h) && y >= 50 ? -48 : 48,
+  }
+}

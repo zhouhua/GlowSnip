@@ -1,0 +1,366 @@
+use image::{codecs::png::PngEncoder, ImageEncoder, RgbaImage};
+use serde::{Deserialize, Serialize};
+use skia_safe::{surfaces, AlphaType, Color, ColorType, ImageInfo, Paint, PaintStyle, Rect};
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(C)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Region {
+    pub fn inside(self, width: u32, height: u32) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x.checked_add(self.w).is_some_and(|r| r <= width)
+            && self.y.checked_add(self.h).is_some_and(|b| b <= height)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Tool {
+    Arrow,
+    Pen,
+    Box,
+    Ellipse,
+    Cover,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Mark {
+    pub tool: Tool,
+    pub color: u32,
+    pub weight: u32,
+    pub points: Vec<[u32; 2]>,
+}
+
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct Edit {
+    pub region: Option<Region>,
+    pub marks: Vec<Mark>,
+    pub revision: u64,
+    pub redo: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", content = "value", rename_all = "lowercase")]
+pub enum Action {
+    Select(Region),
+    Draw(Mark),
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Crop(Option<Region>, Region),
+    Stroke,
+}
+
+pub struct Session {
+    pub id: u64,
+    pub image: RgbaImage,
+    pub edit: Edit,
+    steps: Vec<Step>,
+    future: Vec<Step>,
+    removed: Vec<Mark>,
+}
+
+impl Session {
+    pub fn new(id: u64, image: RgbaImage) -> Self {
+        Self {
+            id,
+            image,
+            edit: Edit::default(),
+            steps: vec![],
+            future: vec![],
+            removed: vec![],
+        }
+    }
+
+    pub fn apply(&mut self, revision: u64, action: Action) -> Result<Edit> {
+        if self.edit.revision != revision {
+            return Err("stale");
+        }
+        let (w, h) = self.image.dimensions();
+        let s = &mut self.edit;
+        match action {
+            Action::Undo => {
+                let step = self.steps.pop().ok_or("empty")?;
+                match step {
+                    Step::Crop(before, _) => s.region = before,
+                    Step::Stroke => self.removed.push(s.marks.pop().ok_or("empty")?),
+                }
+                self.future.push(step)
+            }
+            Action::Redo => {
+                let step = self.future.pop().ok_or("empty")?;
+                match step {
+                    Step::Crop(_, after) => s.region = Some(after),
+                    Step::Stroke => s.marks.push(self.removed.pop().ok_or("empty")?),
+                }
+                self.steps.push(step)
+            }
+            other => {
+                match other {
+                    Action::Select(r) if r.inside(w, h) => {
+                        if Some(r) == s.region {
+                            return Ok(s.clone());
+                        }
+                        self.steps.push(Step::Crop(s.region, r));
+                        s.region = Some(r);
+                    }
+                    Action::Draw(m)
+                        if s.region.is_some()
+                            && (1..=96).contains(&m.weight)
+                            && (2..=32768).contains(&m.points.len())
+                            && s.marks.len() < 512
+                            && m.points.iter().all(|[x, y]| *x <= w && *y <= h) =>
+                    {
+                        self.steps.push(Step::Stroke);
+                        s.marks.push(m);
+                    }
+                    _ => return Err("invalid"),
+                }
+                self.future.clear();
+                self.removed.clear();
+            }
+        }
+        s.redo = !self.future.is_empty();
+        s.revision += 1;
+        Ok(s.clone())
+    }
+
+    pub fn render(&self, revision: u64) -> Result<RgbaImage> {
+        if self.edit.revision != revision {
+            return Err("stale");
+        }
+        let r = self.edit.region.ok_or("empty")?;
+        let mut out = image::imageops::crop_imm(&self.image, r.x, r.y, r.w, r.h).to_image();
+        if self.edit.marks.is_empty() {
+            return Ok(out);
+        }
+        let info = ImageInfo::new(
+            (r.w as i32, r.h as i32),
+            ColorType::RGBA8888,
+            AlphaType::Premul,
+            None,
+        );
+        {
+            let mut surface =
+                surfaces::wrap_pixels(&info, out.as_mut(), None, None).ok_or("render")?;
+            let canvas = surface.canvas();
+            canvas.translate((-(r.x as f32), -(r.y as f32)));
+            for m in &self.edit.marks {
+                let mut paint = Paint::default();
+                let color = m.color;
+                let width = m.weight as f32;
+                paint
+                    .set_anti_alias(true)
+                    .set_color(Color::from_rgb(
+                        (color >> 16) as u8,
+                        (color >> 8) as u8,
+                        color as u8,
+                    ))
+                    .set_style(PaintStyle::Stroke)
+                    .set_stroke_width(width)
+                    .set_stroke_cap(skia_safe::paint::Cap::Round);
+                let xy = |[x, y]: [u32; 2]| (x as f32, y as f32);
+                let (x, y) = xy(m.points[0]);
+                let (a, b) = xy(*m.points.last().ok_or("invalid")?);
+                let rect = Rect::new(x.min(a), y.min(b), x.max(a), y.max(b));
+                match m.tool {
+                    Tool::Box => {
+                        canvas.draw_rect(rect, &paint);
+                    }
+                    Tool::Ellipse => {
+                        canvas.draw_oval(rect, &paint);
+                    }
+                    Tool::Cover => {
+                        paint.set_style(PaintStyle::Fill).set_anti_alias(false);
+                        canvas.draw_rect(rect, &paint);
+                    }
+                    Tool::Pen => {
+                        for pair in m.points.windows(2) {
+                            canvas.draw_line(xy(pair[0]), xy(pair[1]), &paint);
+                        }
+                    }
+                    Tool::Arrow => {
+                        let angle = (b - y).atan2(a - x);
+                        let len = (width * 4.5).min((b - y).hypot(a - x) * 0.65);
+                        canvas.draw_line((x, y), (a, b), &paint);
+                        for delta in [-0.48, 0.48] {
+                            canvas.draw_line(
+                                (a, b),
+                                (
+                                    a - len * (angle + delta).cos(),
+                                    b - len * (angle + delta).sin(),
+                                ),
+                                &paint,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub fn png(img: &RgbaImage) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|_| "encode")?;
+    Ok(bytes)
+}
+
+pub fn calibration() -> RgbaImage {
+    RgbaImage::from_fn(1600, 1200, |x, y| {
+        let rgb = if x % 100 == 0 || y % 100 == 0 {
+            [213, 228, 255]
+        } else if x % 20 == 0 || y % 20 == 0 {
+            [74, 91, 130]
+        } else {
+            [
+                (x % 217) as u8,
+                (y % 211) as u8,
+                ((x * 31 + y * 17) % 251) as u8,
+            ]
+        };
+        image::Rgba([rgb[0], rgb[1], rgb[2], 255])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_matches_each_source_pixel() {
+        let mut s = Session::new(1, calibration());
+        for r in [
+            Region {
+                x: 200,
+                y: 160,
+                w: 400,
+                h: 200,
+            },
+            Region {
+                x: 1599,
+                y: 1199,
+                w: 1,
+                h: 1,
+            },
+            Region {
+                x: 0,
+                y: 0,
+                w: 1600,
+                h: 1200,
+            },
+        ] {
+            s.apply(s.edit.revision, Action::Select(r)).unwrap();
+            let data = png(&s.render(s.edit.revision).unwrap()).unwrap();
+            let decoded = image::load_from_memory(&data).unwrap().into_rgba8();
+            assert_eq!(decoded.dimensions(), (r.w, r.h));
+            for (x, y, p) in decoded.enumerate_pixels() {
+                assert_eq!(p, s.image.get_pixel(x + r.x, y + r.y))
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_or_old_edits() {
+        let mut s = Session::new(7, RgbaImage::new(100, 100));
+        for bad in [
+            Region {
+                x: u32::MAX,
+                y: 0,
+                w: 2,
+                h: 3,
+            },
+            Region {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 1,
+            },
+            Region {
+                x: 99,
+                y: 0,
+                w: 2,
+                h: 1,
+            },
+        ] {
+            assert!(s.apply(0, Action::Select(bad)).is_err());
+        }
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.apply(0, Action::Undo).unwrap_err(), "stale");
+        assert_eq!(s.render(0).unwrap_err(), "stale");
+        s.apply(1, Action::Undo).unwrap();
+        assert!(s.render(2).is_err());
+    }
+
+    #[test]
+    fn cover_stays_anchored_after_crop_and_undo() {
+        let mut s = Session::new(1, RgbaImage::from_pixel(32, 32, image::Rgba([255; 4])));
+        s.apply(
+            0,
+            Action::Select(Region {
+                x: 0,
+                y: 0,
+                w: 30,
+                h: 30,
+            }),
+        )
+        .unwrap();
+        s.apply(
+            1,
+            Action::Draw(Mark {
+                tool: Tool::Cover,
+                weight: 2,
+                color: 0x171925,
+                points: vec![[5, 6], [12, 15]],
+            }),
+        )
+        .unwrap();
+        s.apply(
+            2,
+            Action::Select(Region {
+                x: 7,
+                y: 8,
+                w: 10,
+                h: 10,
+            }),
+        )
+        .unwrap();
+        let cropped = s.render(3).unwrap();
+        assert_eq!(cropped.get_pixel(0, 0).0, [23, 25, 37, 255]);
+        assert_eq!(cropped.get_pixel(5, 0).0, [255; 4]);
+        s.apply(3, Action::Undo).unwrap();
+        s.apply(4, Action::Undo).unwrap();
+        assert!(s.edit.marks.is_empty());
+        s.apply(5, Action::Redo).unwrap();
+        assert_eq!(s.render(6).unwrap().get_pixel(5, 6).0, [23, 25, 37, 255]);
+    }
+}
