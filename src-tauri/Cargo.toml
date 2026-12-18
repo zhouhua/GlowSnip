@@ -1,0 +1,27 @@
+[package]
+name = "glowsnip"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = "2"
+cc = "1"
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png","macos-private-api"] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+arboard = "3"
+rfd = { version = "0.15", default-features = false }
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_Foundation"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = true

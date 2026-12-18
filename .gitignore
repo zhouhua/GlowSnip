@@ -1,0 +1,22 @@
+# 构建与依赖
+node_modules/
+dist/
+target/
+src-tauri/gen/schemas/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+
+# 本地配置、签名和测试输出
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+.local/
+artifacts/
