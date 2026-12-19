@@ -9,6 +9,7 @@ import { t, zh, mac, errorText } from './strings'
 import { Library } from './Library'
 import { Editor } from './Editor'
 import { PinnedImage } from './PinnedImage'
+import { RecordInk } from './RecordInk'
 
 function Keys({ value }: { value: string }) {
   return value ? (
@@ -50,6 +51,7 @@ function Home() {
   const [pending, setPending] = useState(key)
   const [binding, setBinding] = useState(false)
   const [keyError, setKeyError] = useState('')
+  const [keyFails, setKeyFails] = useState<string[]>([])
   const running = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
   async function start(picker = false, intent = '') {
@@ -98,13 +100,25 @@ function Home() {
     )
     sub
       .then(() => register(key))
-      .then(() =>
-        Promise.all(
-          (['record', 'ocr', 'translate', 'picker', 'delay'] as const).map((kind) =>
-            extras[kind] ? native.extraHotkey(kind, extras[kind]).catch(() => {}) : Promise.resolve(),
-          ),
-        ),
-      )
+      .then(async () => {
+        const labels = {
+          record: t('录屏快捷键', 'Record shortcut'),
+          ocr: t('识别快捷键', 'Recognize shortcut'),
+          translate: t('翻译快捷键', 'Translate shortcut'),
+          picker: t('取色快捷键', 'Color picker shortcut'),
+          delay: t('延时快捷键', 'Delayed capture shortcut'),
+        }
+        const failed: string[] = []
+        for (const kind of ['record', 'ocr', 'translate', 'picker', 'delay'] as const) {
+          if (!extras[kind]) continue
+          try {
+            await native.extraHotkey(kind, extras[kind])
+          } catch {
+            failed.push(labels[kind])
+          }
+        }
+        setKeyFails(failed)
+      })
       .catch((e) => setFailure(e))
     return () => {
       void sub.then((off) => off.forEach((f) => f()))
@@ -155,7 +169,14 @@ function Home() {
       warning={
         !native.available
           ? t('请使用 GlowSnip 桌面应用。', 'Open GlowSnip desktop.')
-          : permissionError || error || (!changing && keyError) || ''
+          : permissionError ||
+            error ||
+            (!changing && keyError) ||
+            (keyFails.length
+              ? t('这些快捷键未能注册：', 'These shortcuts could not be registered: ') +
+                keyFails.join(zh ? '、' : ', ')
+              : '') ||
+            ''
       }
       permission={
         <PermissionRow
@@ -370,7 +391,16 @@ function Home() {
 document.documentElement.lang = zh ? 'zh-CN' : 'en'
 const query = new URLSearchParams(location.search)
 const session = query.get('capture'),
-  pin = query.get('pin')
+  pin = query.get('pin'),
+  ink = query.get('ink')
 createRoot(document.getElementById('root')!).render(
-  pin ? <PinnedImage id={Number(pin)} /> : session ? <Editor id={Number(session)} /> : <Home />,
+  ink ? (
+    <RecordInk width={Number(query.get('w')) || 1} height={Number(query.get('h')) || 1} />
+  ) : pin ? (
+    <PinnedImage id={Number(pin)} />
+  ) : session ? (
+    <Editor id={Number(session)} />
+  ) : (
+    <Home />
+  ),
 )

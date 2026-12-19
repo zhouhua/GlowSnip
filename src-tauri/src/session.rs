@@ -282,6 +282,24 @@ impl Session {
     }
 }
 
+pub(crate) fn paint_ink(out: &mut RgbaImage, marks: &[Mark]) -> Result<()> {
+    if marks.is_empty() {
+        return Ok(());
+    }
+    let crop = Region {
+        x: 0,
+        y: 0,
+        w: out.width(),
+        h: out.height(),
+    };
+    crate::redaction::flatten(out, crop, marks);
+    if marks.iter().all(|m| m.tool.is_mask()) {
+        return Ok(());
+    }
+    let mut numbers = crate::annotation::Numbers::default();
+    paint_shapes(out, crop, AlphaType::Premul, marks, &mut numbers)
+}
+
 fn paint_shapes(
     out: &mut RgbaImage,
     crop: Region,
@@ -682,5 +700,22 @@ mod tests {
         assert!(noop.redo);
         assert!(!s.apply(4, Action::Delete(0)).unwrap().redo);
         assert_eq!(s.apply(5, Action::Redo).unwrap_err(), "empty");
+    }
+
+    #[test]
+    fn live_ink_paints_region_local_marks_onto_the_frame() {
+        let mut image = RgbaImage::from_pixel(32, 16, image::Rgba([8, 8, 8, 255]));
+        let mark = Mark {
+            tool: Tool::Pen,
+            color: 0xff0000,
+            weight: 3,
+            points: vec![[2, 8], [28, 8]],
+            breaks: vec![],
+            text: None,
+            fill: None,
+        };
+        paint_ink(&mut image, &[mark]).unwrap();
+        assert_ne!(image.get_pixel(16, 8).0, [8, 8, 8, 255]);
+        assert_eq!(image.get_pixel(16, 0).0, [8, 8, 8, 255]);
     }
 }

@@ -161,6 +161,7 @@ type RecordPrefs = {
   trail: boolean
   keys: boolean
   inset: boolean
+  preview: boolean
 }
 
 function recordPrefs(): RecordPrefs {
@@ -175,6 +176,7 @@ function recordPrefs(): RecordPrefs {
     trail: false,
     keys: false,
     inset: false,
+    preview: true,
   }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
@@ -196,6 +198,7 @@ function recordPrefs(): RecordPrefs {
       trail: parsed.trail === true,
       keys: parsed.keys === true,
       inset: parsed.inset === true,
+      preview: parsed.preview !== false,
     }
   } catch {
     return fallback
@@ -294,6 +297,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [recTime, setRecTime] = useState(0)
   const recToken = useRef(0)
   const recBusy = useRef(false)
+  const [inkOn, setInkOn] = useState(false)
+  const [sizeEdit, setSizeEdit] = useState(false)
+  const [sizeDraft, setSizeDraft] = useState({ w: '', h: '' })
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 1500)
@@ -346,6 +352,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       if (rec) {
         recToken.current += 1
         await native.recordCancel().catch(() => {})
+        setInkOn(false)
         setRec(null)
       }
       if (pin) await pin.finish().catch((e) => setError(errorText(e)))
@@ -414,6 +421,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     recBusy.current = true
     try {
       const path = await native.recordStop()
+      setInkOn(false)
       setRecTime(0)
       setRec({ phase: 'done', left: 0, path, confirm: false })
     } catch (e) {
@@ -426,7 +434,33 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const cancelRecord = async () => {
     recToken.current += 1
     await native.recordCancel().catch(() => {})
+    setInkOn(false)
     setRec(null)
+  }
+  const toggleInk = async () => {
+    try {
+      if (inkOn) {
+        await native.recordInkClose()
+        setInkOn(false)
+      } else {
+        await native.recordInkOpen(id)
+        setInkOn(true)
+      }
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
+  const commitSize = () => {
+    if (!data.region || !meta) {
+      setSizeEdit(false)
+      return
+    }
+    const w = clamp(Math.round(Number(sizeDraft.w)), 1, meta.width - data.region.x)
+    const h = clamp(Math.round(Number(sizeDraft.h)), 1, meta.height - data.region.y)
+    setSizeEdit(false)
+    if (!Number.isFinite(w) || !Number.isFinite(h)) return
+    if (w === data.region.w && h === data.region.h) return
+    void apply({ op: 'select', value: { ...data.region, w, h } })
   }
   useEffect(() => {
     async function ready() {
@@ -1279,7 +1313,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     }
   }, [prefs])
   useEffect(() => {
-    if (rec?.phase !== 'done' || !rec.path) {
+    if (rec?.phase !== 'done' || !rec.path || !prefs.preview) {
       setRecUrl((url) => {
         if (url) URL.revokeObjectURL(url)
         return ''
@@ -1302,7 +1336,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       stop = true
       if (created) URL.revokeObjectURL(created)
     }
-  }, [rec?.phase, rec?.path])
+  }, [rec?.phase, rec?.path, prefs.preview])
   useEffect(() => {
     const cap = prefs.format === 'gif' ? 60 : 600
     const limit = prefs.seconds > 0 ? Math.min(prefs.seconds, cap) : cap
@@ -1378,6 +1412,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
+      if ((e.target as HTMLElement | null)?.closest?.('.size-edit')) return
       const k = e.key.toLowerCase(),
         cmd = e.ctrlKey || e.metaKey
       if (sheet) {
@@ -1573,6 +1608,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         <button type="button" onClick={() => void pauseRecord()}>
           {rec.phase === 'pause' ? t('继续', 'Resume') : t('暂停', 'Pause')}
         </button>
+        <button type="button" aria-pressed={inkOn} onClick={() => void toggleInk()}>
+          {inkOn ? t('结束标注', 'Done') : t('标注', 'Annotate')}
+        </button>
         <button type="button" onClick={() => void stopRecord()}>
           {t('停止', 'Stop')}
         </button>
@@ -1745,12 +1783,57 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
           >
             <div className="light" />
-            <span
-              className="tag"
-              style={{ top: rect.y < 34 ? 6 : -34, left: clamp(rect.x, 4, width - 178) - rect.x }}
-            >
-              {selected.w} × {selected.h}　@{+sx.toFixed(2)}x
-            </span>
+            {sizeEdit && data.region ? (
+              <span
+                className="tag size-edit"
+                style={{ top: rect.y < 34 ? 6 : -34, left: clamp(rect.x, 4, width - 178) - rect.x }}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <input
+                  aria-label={t('宽度', 'Width')}
+                  value={sizeDraft.w}
+                  onChange={(e) => setSizeDraft({ ...sizeDraft, w: e.target.value })}
+                  onKeyDown={(e) => {
+                    e.stopPropagation()
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      commitSize()
+                    } else if (e.key === 'Escape') setSizeEdit(false)
+                  }}
+                />
+                ×
+                <input
+                  aria-label={t('高度', 'Height')}
+                  value={sizeDraft.h}
+                  onChange={(e) => setSizeDraft({ ...sizeDraft, h: e.target.value })}
+                  onBlur={commitSize}
+                  onKeyDown={(e) => {
+                    e.stopPropagation()
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      commitSize()
+                    } else if (e.key === 'Escape') setSizeEdit(false)
+                  }}
+                />
+                　@{+sx.toFixed(2)}x
+              </span>
+            ) : (
+              <span
+                className={'tag' + (data.region && !pin ? ' editable' : '')}
+                style={{ top: rect.y < 34 ? 6 : -34, left: clamp(rect.x, 4, width - 178) - rect.x }}
+                onPointerDown={(e) => {
+                  if (!data.region || pin) return
+                  e.stopPropagation()
+                }}
+                onClick={() => {
+                  if (!data.region || pin) return
+                  setSizeDraft({ w: String(data.region.w), h: String(data.region.h) })
+                  setSizeEdit(true)
+                }}
+              >
+                {selected.w} × {selected.h}　@{+sx.toFixed(2)}x
+              </span>
+            )}
             {!hideTools &&
               !current &&
               !writing &&
@@ -2169,6 +2252,14 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               onChange={(e) => setPrefs({ ...prefs, inset: e.target.checked })}
             />
             {t('局部放大', 'Inset zoom')}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={prefs.preview}
+              onChange={(e) => setPrefs({ ...prefs, preview: e.target.checked })}
+            />
+            {t('保存后预览', 'Preview after save')}
           </label>
           <label>
             {t('跟随放大', 'Follow zoom')}

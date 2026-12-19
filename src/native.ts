@@ -316,5 +316,8 @@ export const native = {
   recordCopy: (path: string) => invoke<void>('record_copy', { path }),
   recordSave: (path: string) => invoke<void>('record_save', { path }),
   recordPreview: (path: string) => invoke<ArrayBuffer>('record_preview', { path }),
+  recordInkOpen: (id: number) => invoke<void>('record_ink_open', { id }),
+  recordInkClose: () => invoke<void>('record_ink_close'),
+  recordInk: (marks: Mark[]) => invoke<void>('record_ink', { marks }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

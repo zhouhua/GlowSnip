@@ -228,12 +228,12 @@ void *gs_live_open(uint32_t display, uint32_t x, uint32_t y, uint32_t w, uint32_
     SCDisplay *screen = gs_display(content, display);
     if (!screen || screen.frame.size.width < 1)
         return NULL;
-    SCWindow *skip = nil;
+    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+    pid_t me = [NSProcessInfo processInfo].processIdentifier;
     for (SCWindow *win in content.windows) {
-        if (win.windowID == exclude)
-            skip = win;
+        if (win.windowID == exclude || win.owningApplication.processID == me)
+            [excluded addObject:win];
     }
-    NSArray<SCWindow *> *excluded = skip ? @[ skip ] : @[];
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:screen excludingWindows:excluded];
     double scale = (double)CGDisplayPixelsWide(display) / screen.frame.size.width;
     if (scale < 0.5)

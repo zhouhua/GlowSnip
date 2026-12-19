@@ -12,6 +12,18 @@ it('lists links, mail and phone numbers without splitting a url', () => {
   ])
 })
 
+it('lists local paths and colors without opening them', () => {
+  const tokens = findTokens(
+    'Save /Users/glow/shot.png and C:\\Temp\\a.png. Tint #3af and rgb(12, 34, 56).',
+  )
+  expect(tokens).toEqual([
+    { kind: 'path', value: '/Users/glow/shot.png' },
+    { kind: 'path', value: 'C:\\Temp\\a.png' },
+    { kind: 'color', value: '#3af' },
+    { kind: 'color', value: 'rgb(12, 34, 56)' },
+  ])
+})
+
 it('joins wrapped latin lines with a space and keeps paragraph breaks', () => {
   expect(mergeBreaks('Hello\nworld\n\nNext')).toBe('Hello world\n\nNext')
   expect(mergeBreaks('流光\n截图')).toBe('流光截图')

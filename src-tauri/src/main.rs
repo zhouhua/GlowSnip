@@ -86,11 +86,13 @@ struct Desktop {
     ai_cancel: std::sync::atomic::AtomicBool,
     source_app: Mutex<String>,
     intent: Mutex<String>,
+    ink_size: Mutex<(u32, u32)>,
 }
 struct RecJob {
     tx: std::sync::mpsc::Sender<RecCmd>,
     done: std::sync::mpsc::Receiver<Result<std::path::PathBuf>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    ink: std::sync::Arc<Mutex<Vec<session::Mark>>>,
 }
 enum RecCmd {
     Arm,
@@ -1737,7 +1739,9 @@ fn record_worker(
         if width != spec.region.w || height != spec.region.h {
             continue;
         }
+        let live_ink = spec.ink.lock().map(|marks| !marks.is_empty()).unwrap_or(false);
         if !spec.marks.is_empty()
+            || live_ink
             || spec.clicks
             || spec.zoom > 1.0
             || spec.spotlight
@@ -1750,6 +1754,11 @@ fn record_worker(
             {
                 if !spec.marks.is_empty() {
                     redaction::flatten(&mut image, spec.region, &spec.marks);
+                }
+                if let Ok(live) = spec.ink.lock() {
+                    if !live.is_empty() {
+                        let _ = session::paint_ink(&mut image, &live);
+                    }
                 }
                 let pointer = record::pointer(spec.display, spec.origin, spec.region);
                 if let Some(pointer) = pointer {
@@ -1843,6 +1852,7 @@ struct RecSpec {
     keys: bool,
     inset: bool,
     kind: movie::Kind,
+    ink: std::sync::Arc<Mutex<Vec<session::Mark>>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1934,7 +1944,10 @@ fn record_start(
         keys,
         inset,
         kind,
+        ink: std::sync::Arc::new(Mutex::new(Vec::new())),
     };
+    *state.ink_size.lock().map_err(|_| "record")? = (region.w, region.h);
+    let ink = spec.ink.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let (opened_tx, opened_rx) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -1969,6 +1982,7 @@ fn record_start(
                 tx,
                 done: done_rx,
                 thread: Some(thread),
+                ink,
             });
             Ok(path.to_string_lossy().into_owned())
         }
@@ -2006,6 +2020,7 @@ fn finish_record(
 ) -> Result<Option<std::path::PathBuf>> {
     let Some(mut job) = state.recording.lock().map_err(|_| "record")?.take() else {
         let _ = movie::chrome(window, false);
+        close_ink(window.app_handle());
         return Err("record");
     };
     let _ = job.tx.send(cmd);
@@ -2017,7 +2032,135 @@ fn finish_record(
         let _ = thread.join();
     }
     let _ = movie::chrome(window, false);
+    close_ink(window.app_handle());
     end.map(Some)
+}
+
+fn close_ink(app: &AppHandle) {
+    if let Some(ink) = app.get_webview_window("record-ink") {
+        let _ = ink.destroy();
+    }
+}
+
+fn ink_window(window: &WebviewWindow) -> Result<()> {
+    if window.label() == "record-ink" || window.label().starts_with("capture-") {
+        Ok(())
+    } else {
+        Err("denied")
+    }
+}
+
+fn place_ink(capture: &WebviewWindow, region: Region) -> Result<(i32, i32, u32, u32)> {
+    let monitor = capture
+        .current_monitor()
+        .map_err(|_| "window")?
+        .ok_or("window")?;
+    let origin = monitor.position();
+    Ok((
+        origin.x + region.x as i32,
+        origin.y + region.y as i32,
+        region.w,
+        region.h,
+    ))
+}
+
+fn open_ink(app: &AppHandle, capture: &WebviewWindow, region: Region) -> Result<()> {
+    close_ink(app);
+    let (x, y, w, h) = place_ink(capture, region)?;
+    let ink = WebviewWindowBuilder::new(
+        app,
+        "record-ink",
+        WebviewUrl::App(format!("index.html?ink=1&w={w}&h={h}").into()),
+    )
+    .title("GlowSnip")
+    .visible(false)
+    .focused(true)
+    .accept_first_mouse(true)
+    .decorations(false)
+    .shadow(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .disable_drag_drop_handler()
+    .inner_size(f64::from(w), f64::from(h))
+    .build()
+    .map_err(|_| "window")?;
+    ink.set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|_| "window")?;
+    ink.set_size(tauri::PhysicalSize::new(w, h))
+        .map_err(|_| "window")?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        if let Ok(hwnd) = ink.hwnd() {
+            unsafe {
+                let _ = SetWindowDisplayAffinity(
+                    hwnd.0 as *mut std::ffi::c_void,
+                    WDA_EXCLUDEFROMCAPTURE,
+                );
+            }
+        }
+    }
+    ink.show().map_err(|_| "window")?;
+    let _ = capture.set_always_on_top(true);
+    let _ = capture.show();
+    Ok(())
+}
+
+#[tauri::command]
+fn record_ink_open(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    if window.label() != format!("capture-{id}") {
+        return Err("denied");
+    }
+    if state.recording.lock().map_err(|_| "record")?.is_none() {
+        return Err("record");
+    }
+    let region = state.access(window.label(), id, |active| {
+        record::frame_size(active.data.edit.region.ok_or("empty")?)
+    })?;
+    open_ink(window.app_handle(), &window, region)
+}
+
+#[tauri::command]
+fn record_ink_close(window: WebviewWindow) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    ink_window(&window)?;
+    close_ink(window.app_handle());
+    Ok(())
+}
+
+#[tauri::command]
+fn record_ink(
+    window: WebviewWindow,
+    marks: Vec<session::Mark>,
+    state: State<Desktop>,
+) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    ink_window(&window)?;
+    let (width, height) = *state.ink_size.lock().map_err(|_| "record")?;
+    if marks.len() > 200
+        || marks.iter().any(|mark| {
+            !matches!(
+                mark.tool,
+                session::Tool::Pen | session::Tool::Line | session::Tool::Arrow | session::Tool::Box
+            ) || !mark.valid(width.max(1), height.max(1))
+        })
+    {
+        return Err("invalid");
+    }
+    let job = state.recording.lock().map_err(|_| "record")?;
+    let ink = &job.as_ref().ok_or("record")?.ink;
+    *ink.lock().map_err(|_| "record")? = marks;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2419,6 +2562,9 @@ fn main() {
             record_copy,
             record_save,
             record_preview,
+            record_ink_open,
+            record_ink_close,
+            record_ink,
             extra_hotkey,
             output_size,
             hotkey,
