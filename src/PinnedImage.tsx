@@ -14,11 +14,17 @@ import {
   Minimize2,
   Expand,
   Ellipsis,
+  RotateCw,
+  FlipHorizontal,
+  ScanText,
+  Languages,
+  Sparkles,
 } from 'lucide-react'
 import { native, type PinCommand, type PinInfo } from './native'
 import { readPrefs, type Output } from './exportSettings'
 import { SaveSheet } from './SaveSheet'
 import { Editor } from './Editor'
+import { PinSmart } from './PinSmart'
 import { clamp } from './geometry'
 import { t, errorText, mod } from './strings'
 import './pin.css'
@@ -30,6 +36,7 @@ export function PinnedImage({ id }: { id: number }) {
   const [menu, setMenu] = useState<{ left: number; top: number }>()
   const [notice, setNotice] = useState('')
   const [sheet, setSheet] = useState(false)
+  const [smart, setSmart] = useState<'ocr' | 'translate' | 'ai'>()
   const handoff = useRef(false)
   const pending = useRef(false)
   const lastPress = useRef({ time: -1000, x: 0, y: 0 })
@@ -78,7 +85,8 @@ export function PinnedImage({ id }: { id: number }) {
       const next = await command(cmd)
       if (cmd.op === 'edit') await load(next)
       else if (cmd.op !== 'close') {
-        setInfo(next)
+        if (cmd.op === 'turn' || cmd.op === 'flip') await load(next)
+        else setInfo(next)
         if (cmd.op === 'zoom' || cmd.op === 'alpha')
           setNotice(
             (cmd.op === 'alpha' ? t('不透明度 ', 'Opacity ') : '') +
@@ -122,7 +130,10 @@ export function PinnedImage({ id }: { id: number }) {
     function key(e: KeyboardEvent) {
       if (sheet) return
       const k = e.key.toLowerCase()
-      if (k === 'escape') void run({ op: 'close' })
+      if (k === 'escape') {
+        if (smart) setSmart(undefined)
+        else void run({ op: 'close' })
+      }
       if ((e.ctrlKey || e.metaKey) && ['s', 'c', 'e'].includes(k)) {
         e.preventDefault()
         if (e.repeat) return
@@ -168,7 +179,7 @@ export function PinnedImage({ id }: { id: number }) {
       window.removeEventListener('keydown', key)
       window.removeEventListener('wheel', wheel)
     }
-  }, [info, sheet])
+  }, [info, sheet, smart])
   if (info?.edit && image) return <Editor id={id} pin={{ image, edit: info.edit, finish }} />
   function toggleMenu(x: number, y: number) {
     setMenu(
@@ -176,12 +187,17 @@ export function PinnedImage({ id }: { id: number }) {
         ? undefined
         : {
             left: clamp(x - 52, 4, innerWidth - 108),
-            top: clamp(y - 52, 4, Math.max(4, innerHeight - 108)),
+            top: clamp(y - 52, 4, Math.max(4, innerHeight - 220)),
           },
     )
   }
   const actions = [
     ['edit', Pencil, t('二次标注', 'Annotate') + ' · ' + mod + '+E'],
+    ['ocr', ScanText, t('识别文字', 'Recognize text')],
+    ['translate', Languages, t('翻译', 'Translate')],
+    ['ai', Sparkles, t('AI 助手', 'AI assistant')],
+    ['turn', RotateCw, t('顺时针旋转', 'Rotate clockwise')],
+    ['flip', FlipHorizontal, t('水平翻转', 'Flip horizontal')],
     ['copy', Copy, t('复制', 'Copy') + ' · ' + mod + '+C'],
     ['save', Download, t('保存', 'Save') + ' · ' + mod + '+S'],
     ['zoom', Maximize2, t('恢复原始大小', 'Actual size')],
@@ -264,8 +280,8 @@ export function PinnedImage({ id }: { id: number }) {
               <button
                 data-action={op}
                 disabled={
-                  (info.locked && ['edit', 'zoom', 'fold'].includes(op)) ||
-                  (info.folded && ['edit', 'zoom'].includes(op))
+                  (info.locked && ['edit', 'zoom', 'fold', 'turn', 'flip'].includes(op)) ||
+                  (info.folded && ['edit', 'zoom', 'turn', 'flip', 'ocr', 'translate', 'ai'].includes(op))
                 }
                 aria-label={label}
                 title={label}
@@ -283,6 +299,11 @@ export function PinnedImage({ id }: { id: number }) {
                 onClick={() => {
                   if (op === 'save') setSheet(true)
                   else if (op === 'copy') void run({ op: 'copy', output: copyOutput() })
+                  else if (op === 'ocr' || op === 'translate' || op === 'ai') {
+                    setMenu(undefined)
+                    setSmart(op)
+                  } else if (op === 'turn') void run({ op: 'turn', clockwise: true })
+                  else if (op === 'flip') void run({ op: 'flip', horizontal: true })
                   else void run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })
                 }}
               >
@@ -306,6 +327,9 @@ export function PinnedImage({ id }: { id: number }) {
           }}
           close={() => setSheet(false)}
         />
+      )}
+      {smart && info && (
+        <PinSmart id={id} revision={info.revision} mode={smart} close={() => setSmart(undefined)} />
       )}
       {notice && <span role="status">{notice}</span>}
     </main>

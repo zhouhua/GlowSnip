@@ -79,7 +79,16 @@
 }
 .pin-view:not(.menu-open)
   .pin-actions
-  :is([data-action='through'], [data-action='fold'], [data-action='zoom']) {
+  :is(
+    [data-action='through'],
+    [data-action='fold'],
+    [data-action='zoom'],
+    [data-action='ocr'],
+    [data-action='translate'],
+    [data-action='ai'],
+    [data-action='turn'],
+    [data-action='flip']
+  ) {
   display: none;
 }
 .pin-view [role='status'] {

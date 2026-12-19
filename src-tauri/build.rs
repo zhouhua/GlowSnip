@@ -5,6 +5,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/record.m");
         println!("cargo:rerun-if-changed=src/translate.m");
         println!("cargo:rerun-if-changed=src/http.m");
+        println!("cargo:rerun-if-changed=src/autostart.m");
         println!("cargo:rerun-if-changed=src/PinVault.swift");
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -48,6 +49,7 @@ fn main() {
             .file("src/record.m")
             .file("src/translate.m")
             .file("src/http.m")
+            .file("src/autostart.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=14.0")
             .compile("capture");
@@ -61,6 +63,7 @@ fn main() {
             "AVFoundation",
             "CoreMedia",
             "CoreVideo",
+            "ServiceManagement",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

@@ -50,6 +50,7 @@ export type Mark = {
 }
 export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
 export type OcrLine = { text: string; x: number; y: number; w: number; h: number }
+export type ScanCode = { kind: string; text: string; x: number; y: number; w: number; h: number }
 export type Action =
   | { op: 'select'; value: Region }
   | { op: 'draw'; value: Mark }
@@ -87,6 +88,8 @@ export type PinCommand =
   | { op: 'alpha'; value: number }
   | { op: 'zoom'; value: number; x: number; y: number }
   | { op: 'commit'; revision: number }
+  | { op: 'turn'; clockwise: boolean }
+  | { op: 'flip'; horizontal: boolean }
 
 export type AiSession = {
   id: number
@@ -198,6 +201,11 @@ export const native = {
     invoke<void>('export', { id, revision, save, quick, output }),
   recognize: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
     invoke<OcrLine[]>('recognize', { source, id, revision }),
+  scanCodes: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
+    invoke<ScanCode[]>('scan_codes', { source, id, revision }),
+  smokeMode: () => invoke<boolean>('smoke_mode'),
+  autostartGet: () => invoke<boolean>('autostart_get'),
+  autostartSet: (enabled: boolean) => invoke<boolean>('autostart_set', { enabled }),
   copyText: (text: string) => invoke<void>('copy_text', { text }),
   translateConfig: () =>
     invoke<{ url: string; source: string; target: string; has_key: boolean }>('translate_config'),

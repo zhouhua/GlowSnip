@@ -1,16 +1,20 @@
 import { useEffect, useRef } from 'react'
-import { findTokens } from './ocrText'
+import { findTokens, mergeBreaks, mergeLines, toMarkdown } from './ocrText'
+import type { OcrLine } from './native'
 import { t } from './strings'
 
+type Code = { kind: string; text: string }
 type Props = {
   text: string
   line: number | null
   busy: boolean
+  lines?: OcrLine[]
+  codes?: Code[]
   change: (text: string) => void
   copy: (text: string) => void
   close: () => void
 }
-export function OcrSheet({ text, line, busy, change, copy, close }: Props) {
+export function OcrSheet({ text, line, busy, lines, codes, change, copy, close }: Props) {
   const area = useRef<HTMLTextAreaElement>(null)
   const textRef = useRef(text)
   textRef.current = text
@@ -55,8 +59,17 @@ export function OcrSheet({ text, line, busy, change, copy, close }: Props) {
         placeholder={busy ? t('正在识别', 'Recognizing') : t('没有识别到文字', 'No text found')}
         onChange={(e) => change(e.target.value)}
       />
-      {tokens.length > 0 && (
+      {(tokens.length > 0 || (codes && codes.length > 0)) && (
         <div className="ocr-tokens">
+          {codes?.map((code) => (
+            <button
+              key={code.kind + code.text}
+              title={t('复制', 'Copy')}
+              onClick={() => copy(code.text)}
+            >
+              {code.text}
+            </button>
+          ))}
           {tokens.map((token) => (
             <button
               key={token.kind + token.value}
@@ -69,6 +82,15 @@ export function OcrSheet({ text, line, busy, change, copy, close }: Props) {
         </div>
       )}
       <footer>
+        <button disabled={!text.trim()} onClick={() => change(lines?.length ? mergeLines(lines) : mergeBreaks(text))}>
+          {t('合并换行', 'Merge lines')}
+        </button>
+        <button
+          disabled={!text.trim() && !(lines && lines.length)}
+          onClick={() => copy(lines?.length ? toMarkdown(lines) : text)}
+        >
+          {t('复制 Markdown', 'Copy Markdown')}
+        </button>
         <button className="primary" disabled={!text.trim()} onClick={() => copy(text)}>
           {t('复制文字', 'Copy text')}
         </button>

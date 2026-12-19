@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod ai;
 mod annotation;
+mod autostart;
+mod barcode;
 mod color;
 mod history;
 mod http;
@@ -468,6 +470,45 @@ async fn recognize(
     tauri::async_runtime::spawn_blocking(move || ocr::recognize(&image))
         .await
         .map_err(|_| "ocr")?
+}
+#[tauri::command]
+async fn scan_codes(
+    window: WebviewWindow,
+    source: String,
+    id: u64,
+    revision: u64,
+    state: State<'_, Desktop>,
+) -> Result<Vec<barcode::Code>> {
+    let image = match source.as_str() {
+        "capture" => state.access(window.label(), id, |a| a.data.render(revision))?,
+        "draft" => {
+            home(&window)?;
+            history::rendered(window.app_handle(), id, revision)?
+        }
+        "pin" => pin::rendered(&window, id, revision)?,
+        _ => return Err("ocr"),
+    };
+    tauri::async_runtime::spawn_blocking(move || barcode::scan(&image))
+        .await
+        .map_err(|_| "ocr")?
+}
+#[tauri::command]
+fn smoke_mode() -> bool {
+    cfg!(feature = "smoke-test")
+}
+fn autostart_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
+    app.path().app_data_dir().map_err(|_| "storage")
+}
+#[tauri::command]
+fn autostart_get(app: tauri::AppHandle) -> Result<bool> {
+    if cfg!(feature = "smoke-test") {
+        return Ok(false);
+    }
+    Ok(autostart::read(&autostart_root(&app)?))
+}
+#[tauri::command]
+fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<bool> {
+    autostart::set(&autostart_root(&app)?, enabled)
 }
 #[tauri::command(rename = "copy_text")]
 fn copy_plain(text: String) -> Result<()> {
@@ -1820,6 +1861,10 @@ fn main() {
             cancel,
             export,
             recognize,
+            scan_codes,
+            smoke_mode,
+            autostart_get,
+            autostart_set,
             copy_plain,
             translate_config,
             translate_save,
@@ -1940,6 +1985,9 @@ fn main() {
                 WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             home.show()?;
             history::cleanup(app.handle());
+            if let Ok(dir) = app.path().app_data_dir() {
+                autostart::restore(&dir);
+            }
             if settings.is_ok() && prefs.restore {
                 pin::restore_open(app.handle());
             }

@@ -39,6 +39,7 @@ import {
   type Mark,
   type Meta,
   type OcrLine,
+  type ScanCode,
   type ScrollState,
   type Tool,
 } from './native'
@@ -211,6 +212,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [ocrLine, setOcrLine] = useState<number | null>(null)
   const [ocrText, setOcrText] = useState('')
   const [ocrBusy, setOcrBusy] = useState(false)
+  const [preview, setPreview] = useState<OcrLine[] | null>(null)
+  const [codes, setCodes] = useState<ScanCode[]>([])
+  const previewRev = useRef(-1)
   const [translateOpen, setTranslateOpen] = useState(false)
   const [translateUrl, setTranslateUrl] = useState('')
   const [translateFrom, setTranslateFrom] = useState('auto')
@@ -626,8 +630,15 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     setOcrBusy(true)
     try {
       const source = pin?.history ? 'draft' : pin ? 'pin' : 'capture'
-      const lines = await native.recognize(source, id, next.revision)
+      const lines =
+        preview && previewRev.current === next.revision
+          ? preview
+          : await native.recognize(source, id, next.revision)
+      const found = await native.scanCodes(source, id, next.revision).catch(() => [])
       setOcr(lines)
+      setPreview(lines)
+      previewRev.current = next.revision
+      setCodes(found)
       setOcrLine(null)
       setOcrText(lines.map((line) => line.text).join('\n'))
     } catch (e) {
@@ -1189,6 +1200,35 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setPeek(false)
     }
   }, [data.revision, translateRev])
+  useEffect(() => {
+    setPreview(null)
+    setCodes([])
+    previewRev.current = -1
+  }, [data.revision])
+  useEffect(() => {
+    if (!data.region || drag || rec || scroll || ocr || ocrBusy) return
+    if (localStorage.ocrPreview === 'off') return
+    const revision = data.revision
+    let stop = false
+    const timer = window.setTimeout(() => {
+      void native.smokeMode().catch(() => true).then((smoke) => {
+        if (stop || smoke) return
+        const source = pin?.history ? 'draft' : pin ? 'pin' : 'capture'
+        void native.recognize(source, id, revision).then((lines) => {
+          if (stop) return
+          setPreview(lines)
+          previewRev.current = revision
+        })
+        void native.scanCodes(source, id, revision).then((found) => {
+          if (!stop) setCodes(found)
+        })
+      })
+    }, 300)
+    return () => {
+      stop = true
+      window.clearTimeout(timer)
+    }
+  }, [pin, data.region, data.revision, drag, rec, scroll, ocr, ocrBusy, id])
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
@@ -1500,9 +1540,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                   />
                 ),
               )}
-              {ocr &&
+              {(ocr ?? preview) &&
                 data.region &&
-                ocr.map((line, index) => (
+                (ocr ?? preview)!.map((line, index) => (
                   <rect
                     key={index}
                     className={ocrLine === index ? 'ocr-hit current' : 'ocr-hit'}
@@ -1511,7 +1551,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                     width={line.w}
                     height={line.h}
                     onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => setOcrLine(index)}
+                    onClick={() => {
+                      if (!ocr && preview) {
+                        setOcr(preview)
+                        setOcrText(preview.map((line) => line.text).join('\n'))
+                      }
+                      setOcrLine(index)
+                    }}
                   />
                 ))}
               {drag?.mark && !drag.editing && (
@@ -2060,6 +2106,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           text={ocrText}
           line={ocrLine}
           busy={ocrBusy}
+          lines={ocr}
+          codes={codes}
           change={setOcrText}
           copy={(text) => void copyRecognized(text)}
           close={() => setOcr(null)}

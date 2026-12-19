@@ -1,3 +1,5 @@
+import type { OcrLine } from './native'
+
 export type TokenKind = 'url' | 'email' | 'phone'
 export type TextToken = { kind: TokenKind; value: string }
 
@@ -33,4 +35,77 @@ export function findTokens(text: string): TextToken[] {
     take('phone', match[0])
   }
   return found
+}
+
+function cjk(value: string) {
+  return /[\u3400-\u9fff]/.test(value)
+}
+
+function joinLine(left: string, right: string) {
+  if (!left) return right
+  if (!right) return left
+  if (cjk(left.slice(-1)) || cjk(right[0])) return left + right
+  if (/\s$/.test(left) || /^\s/.test(right)) return left + right
+  return left + ' ' + right
+}
+
+export function mergeBreaks(text: string) {
+  return text
+    .split(/\n{2,}/)
+    .map((block) =>
+      block
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .reduce(joinLine, ''),
+    )
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function mergeLines(lines: OcrLine[]) {
+  if (!lines.length) return ''
+  const ordered = [...lines].sort((a, b) => a.y - b.y || a.x - b.x)
+  const heights = ordered.map((line) => line.h).sort((a, b) => a - b)
+  const median = heights[Math.floor((heights.length - 1) / 2)] || 1
+  const rows: OcrLine[][] = []
+  for (const line of ordered) {
+    const row = rows[rows.length - 1]
+    if (row && Math.abs(line.y - row[0].y) <= median * 0.6) row.push(line)
+    else rows.push([line])
+  }
+  const paragraphs: string[] = []
+  let current = ''
+  let previous: OcrLine | undefined
+  for (const row of rows) {
+    row.sort((a, b) => a.x - b.x)
+    const text = row.map((line) => line.text.trim()).filter(Boolean).reduce(joinLine, '')
+    if (!text) continue
+    const head = row[0]
+    const wrap =
+      previous &&
+      Math.abs(head.x - previous.x) <= median * 1.5 &&
+      head.y - (previous.y + previous.h) <= median * 0.7 &&
+      Math.abs(head.h - previous.h) <= median * 0.45
+    current = wrap ? joinLine(current, text) : current ? current + '\n' + text : text
+    previous = head
+  }
+  if (current) paragraphs.push(current)
+  return paragraphs.join('\n')
+}
+
+export function toMarkdown(lines: OcrLine[]) {
+  if (!lines.length) return ''
+  const ordered = [...lines].sort((a, b) => a.y - b.y || a.x - b.x)
+  const heights = ordered.map((line) => line.h).sort((a, b) => a - b)
+  const median = heights[Math.floor((heights.length - 1) / 2)] || 1
+  const blocks: string[] = []
+  for (const line of ordered) {
+    const text = line.text.trim()
+    if (!text) continue
+    if (/^([-*•]|\d+[.)])\s+/.test(text)) blocks.push(text.replace(/^•\s+/, '- '))
+    else if (line.h >= median * 1.35) blocks.push('## ' + text)
+    else blocks.push(text)
+  }
+  return blocks.join('\n\n')
 }

@@ -54,6 +54,99 @@ pub(crate) fn snapshot(source: &Session, revision: u64) -> Result<Session> {
     Ok(doc)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Orient {
+    Cw,
+    Ccw,
+    FlipH,
+    FlipV,
+}
+
+fn map_point(x: u32, y: u32, width: u32, height: u32, op: Orient) -> [u32; 2] {
+    match op {
+        Orient::Cw => [height.saturating_sub(y), x],
+        Orient::Ccw => [y, width.saturating_sub(x)],
+        Orient::FlipH => [width.saturating_sub(x), y],
+        Orient::FlipV => [x, height.saturating_sub(y)],
+    }
+}
+
+fn orient_image(image: &image::RgbaImage, op: Orient) -> image::RgbaImage {
+    match op {
+        Orient::Cw => image::imageops::rotate90(image),
+        Orient::Ccw => image::imageops::rotate270(image),
+        Orient::FlipH => image::imageops::flip_horizontal(image),
+        Orient::FlipV => image::imageops::flip_vertical(image),
+    }
+}
+
+fn box_tool(tool: crate::session::Tool) -> bool {
+    !matches!(
+        tool,
+        crate::session::Tool::Arrow
+            | crate::session::Tool::Line
+            | crate::session::Tool::Pen
+            | crate::session::Tool::Highlighter
+    )
+}
+
+fn orient_mark(mark: &mut crate::session::Mark, width: u32, height: u32, op: Orient) -> Result<()> {
+    for point in &mut mark.points {
+        *point = map_point(point[0], point[1], width, height, op);
+    }
+    if box_tool(mark.tool) {
+        if let [a, b] = mark.points.as_mut_slice() {
+            let left = a[0].min(b[0]);
+            let top = a[1].min(b[1]);
+            let right = a[0].max(b[0]);
+            let bottom = a[1].max(b[1]);
+            *a = [left, top];
+            *b = [right, bottom];
+        }
+    }
+    if matches!(
+        mark.tool,
+        crate::session::Tool::Number | crate::session::Tool::SquareNumber
+    ) {
+        if let Some([x, y]) = mark.points.first().copied() {
+            mark.points = vec![[x, y], [x + mark.weight, y + mark.weight]];
+        }
+    }
+    if let Some(text) = mark.text.as_mut() {
+        use base64::prelude::*;
+        let bytes = BASE64_STANDARD
+            .decode(&text.raster)
+            .map_err(|_| "invalid")?;
+        let raster = image::load_from_memory(&bytes)
+            .map_err(|_| "invalid")?
+            .into_rgba8();
+        let turned = orient_image(&raster, op);
+        text.raster = BASE64_STANDARD.encode(crate::session::png(&turned)?);
+    }
+    Ok(())
+}
+
+pub(crate) fn orient_doc(doc: &mut Session, op: Orient) -> Result<()> {
+    let (width, height) = doc.image.dimensions();
+    doc.image = orient_image(&doc.image, op);
+    let (next_w, next_h) = doc.image.dimensions();
+    for mark in &mut doc.edit.marks {
+        orient_mark(mark, width, height, op)?;
+        if !mark.valid(next_w, next_h) {
+            return Err("invalid");
+        }
+    }
+    doc.edit.region = Some(Region {
+        x: 0,
+        y: 0,
+        w: next_w,
+        h: next_h,
+    });
+    doc.edit.revision = doc.edit.revision.saturating_add(1);
+    doc.edit.redo = false;
+    Ok(())
+}
+
 struct Pin {
     doc: Session,
     draft: Option<Session>,
@@ -403,6 +496,12 @@ pub enum Command {
     Alpha {
         value: f64,
     },
+    Turn {
+        clockwise: bool,
+    },
+    Flip {
+        horizontal: bool,
+    },
 }
 pub(crate) fn rendered(window: &WebviewWindow, id: u64, revision: u64) -> Result<image::RgbaImage> {
     window
@@ -542,12 +641,12 @@ async fn run_command(
     if info.locked
         && matches!(
             command,
-            Drag { .. } | Zoom { .. } | Alpha { .. } | Edit | Fold
+            Drag { .. } | Zoom { .. } | Alpha { .. } | Edit | Fold | Turn { .. } | Flip { .. }
         )
     {
         return Err("locked");
     }
-    if info.folded && matches!(command, Zoom { .. } | Edit) {
+    if info.folded && matches!(command, Zoom { .. } | Edit | Turn { .. } | Flip { .. }) {
         return Err("folded");
     }
     match command {
@@ -675,6 +774,39 @@ async fn run_command(
             }
             return Ok(next);
         }
+        Turn { .. } | Flip { .. } => {
+            let op = match command {
+                Turn { clockwise: true } => Orient::Cw,
+                Turn { .. } => Orient::Ccw,
+                Flip { horizontal: true } => Orient::FlipH,
+                _ => Orient::FlipV,
+            };
+            let (pos, old) = frame(&window)?;
+            let next = pins.access(window.label(), id, |p| {
+                if p.draft.is_some() {
+                    return Err("busy");
+                }
+                let mut fresh = Session::new(p.doc.id, p.doc.image.clone());
+                fresh.edit = p.doc.edit.clone();
+                orient_doc(&mut fresh, op)?;
+                let layout = Layout {
+                    original: [fresh.image.width(), fresh.image.height()],
+                    ..p.layout.clone()
+                };
+                pins.record(&layout, Some(&fresh))?;
+                p.doc = fresh;
+                p.layout = layout;
+                Ok(p.layout.clone())
+            })?;
+            let size = manage::dimensions(&next, min_size(&window)?);
+            let target = resize_around(pos, old, size, 0.5, 0.5);
+            place(&window, target, size)?;
+            return pins.access(window.label(), id, |p| {
+                p.layout.pos = [target.x, target.y];
+                pins.record(&p.layout, None)?;
+                Ok(p.info())
+            });
+        }
         Copy { output } => {
             if cfg!(feature = "smoke-test") {
                 return Err("denied");
@@ -767,6 +899,29 @@ mod tests {
         }
         assert_eq!(pins.access("pin-3", 3, |_| Ok(())), Err("stale"));
     }
+    #[test]
+    fn four_clockwise_turns_restore_pixels_and_a_box_mark() {
+        let mut pin = snapshot(&crop(), 1).unwrap();
+        pin.apply(1, mark(Tool::Box, [[4, 5], [18, 16]])).unwrap();
+        let before = pin.render(pin.edit.revision).unwrap();
+        let mark_before = pin.edit.marks[0].clone();
+        for _ in 0..4 {
+            orient_doc(&mut pin, Orient::Cw).unwrap();
+        }
+        assert_eq!(pin.image.dimensions(), (40, 30));
+        assert_eq!(pin.edit.marks[0].points, mark_before.points);
+        assert_eq!(pin.render(pin.edit.revision).unwrap(), before);
+    }
+
+    #[test]
+    fn clockwise_turn_moves_the_top_left_pixel_to_the_top_right() {
+        let mut pin = snapshot(&crop(), 1).unwrap();
+        let origin = pin.image.get_pixel(0, 0).0;
+        orient_doc(&mut pin, Orient::Cw).unwrap();
+        assert_eq!(pin.image.dimensions(), (30, 40));
+        assert_eq!(pin.image.get_pixel(29, 0).0, origin);
+    }
+
     #[test]
     fn zoom_keeps_pointer_fixed_on_negative_monitor() {
         let next = resize_around(

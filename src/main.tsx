@@ -24,6 +24,8 @@ function Keys({ value }: { value: string }) {
 
 function Home() {
   const [glow, setGlow] = useState(localStorage.glow !== 'off')
+  const [ocrPreview, setOcrPreview] = useState(localStorage.ocrPreview !== 'off')
+  const [autostart, setAutostart] = useState(false)
   const [key, setKey] = useState(() =>
     storedShortcut(mac, localStorage.getItem('captureShortcut'), localStorage.hotkey),
   )
@@ -71,6 +73,10 @@ function Home() {
       setBinding(false)
     }
   }
+  useEffect(() => {
+    if (!native.available) return
+    void native.autostartGet().then(setAutostart).catch(() => {})
+  }, [])
   useEffect(() => {
     if (!native.available) return
     const sub = native.listen(
@@ -134,6 +140,37 @@ function Home() {
               onClick={() => {
                 localStorage.glow = glow ? 'off' : 'on'
                 setGlow(!glow)
+              }}
+            >
+              <i />
+            </button>
+          </div>
+          <div className="pref">
+            <span>{t('选区后预识别文字', 'Preview text after selection')}</span>
+            <button
+              className="toggle"
+              aria-label={t('选区后预识别文字', 'Preview text after selection')}
+              aria-pressed={ocrPreview}
+              onClick={() => {
+                localStorage.ocrPreview = ocrPreview ? 'off' : 'on'
+                setOcrPreview(!ocrPreview)
+              }}
+            >
+              <i />
+            </button>
+          </div>
+          <div className="pref">
+            <span>{t('开机启动', 'Launch at login')}</span>
+            <button
+              className="toggle"
+              aria-label={t('开机启动', 'Launch at login')}
+              aria-pressed={autostart}
+              disabled={!native.available}
+              onClick={() => {
+                void native
+                  .autostartSet(!autostart)
+                  .then(setAutostart)
+                  .catch((e) => setFailure(e))
               }}
             >
               <i />
