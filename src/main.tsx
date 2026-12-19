@@ -29,6 +29,13 @@ function Home() {
   const [key, setKey] = useState(() =>
     storedShortcut(mac, localStorage.getItem('captureShortcut'), localStorage.hotkey),
   )
+  const [locale, setLocale] = useState(localStorage.locale || 'auto')
+  const [extras, setExtras] = useState({
+    record: localStorage.recordShortcut || '',
+    ocr: localStorage.ocrShortcut || '',
+    translate: localStorage.translateShortcut || '',
+  })
+  const [editKind, setEditKind] = useState<'capture' | 'record' | 'ocr' | 'translate'>('capture')
   const [registered, setRegistered] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<unknown>(null)
@@ -85,7 +92,16 @@ function Home() {
       (e) => setFailure(e),
       (kind) => void start(false, kind),
     )
-    sub.then(() => register(key)).catch((e) => setFailure(e))
+    sub
+      .then(() => register(key))
+      .then(() =>
+        Promise.all(
+          (['record', 'ocr', 'translate'] as const).map((kind) =>
+            extras[kind] ? native.extraHotkey(kind, extras[kind]).catch(() => {}) : Promise.resolve(),
+          ),
+        ),
+      )
+      .catch((e) => setFailure(e))
     return () => {
       void sub.then((off) => off.forEach((f) => f()))
     }
@@ -95,11 +111,26 @@ function Home() {
       setFailure((previous: unknown) => (previous === 'permission' ? null : previous))
     }
   }, [permission.status, permission.opening])
-  function openRecorder() {
-    setPending(key)
+  function openRecorder(kind: 'capture' | 'record' | 'ocr' | 'translate' = 'capture') {
+    setEditKind(kind)
+    setPending(kind === 'capture' ? key : extras[kind])
     setKeyError('')
     setChanging(true)
     dialog.current?.showModal()
+  }
+  async function saveExtra(kind: 'record' | 'ocr' | 'translate', value: string) {
+    setBinding(true)
+    setKeyError('')
+    try {
+      await native.extraHotkey(kind, value)
+      setExtras((prev) => ({ ...prev, [kind]: value }))
+      localStorage[kind + 'Shortcut'] = value
+      dialog.current?.close()
+    } catch (e) {
+      setKeyError(errorText(e))
+    } finally {
+      setBinding(false)
+    }
   }
   function choose(value: string) {
     setPending(value)
@@ -184,12 +215,49 @@ function Home() {
             <button
               className="edit-key"
               disabled={!native.available || binding}
-              onClick={openRecorder}
+              onClick={() => openRecorder('capture')}
               aria-label={t('修改截图快捷键', 'Edit shortcut')}
             >
               <Keys value={key} />
               <Pencil size={14} />
             </button>
+          </div>
+          {(
+            [
+              ['record', t('录屏快捷键', 'Record shortcut')],
+              ['ocr', t('识别快捷键', 'Recognize shortcut')],
+              ['translate', t('翻译快捷键', 'Translate shortcut')],
+            ] as const
+          ).map(([kind, label]) => (
+            <div className="pref" key={kind}>
+              <span>{label}</span>
+              <button
+                className="edit-key"
+                disabled={!native.available || binding}
+                onClick={() => openRecorder(kind)}
+                aria-label={label}
+              >
+                <Keys value={extras[kind]} />
+                <Pencil size={14} />
+              </button>
+            </div>
+          ))}
+          <div className="pref">
+            <span>{t('界面语言', 'Language')}</span>
+            <select
+              value={locale}
+              aria-label={t('界面语言', 'Language')}
+              onChange={(e) => {
+                const next = e.target.value
+                localStorage.locale = next
+                setLocale(next)
+                location.reload()
+              }}
+            >
+              <option value="auto">{t('跟随系统', 'Follow system')}</option>
+              <option value="zh">简体中文</option>
+              <option value="en">English</option>
+            </select>
           </div>
         </>
       }
@@ -223,7 +291,15 @@ function Home() {
         }}
       >
         <header>
-          <h2 id="shortcut-title">{t('截图快捷键', 'Capture shortcut')}</h2>
+          <h2 id="shortcut-title">
+            {editKind === 'capture'
+              ? t('截图快捷键', 'Capture shortcut')
+              : editKind === 'record'
+                ? t('录屏快捷键', 'Record shortcut')
+                : editKind === 'ocr'
+                  ? t('识别快捷键', 'Recognize shortcut')
+                  : t('翻译快捷键', 'Translate shortcut')}
+          </h2>
           <button
             disabled={binding}
             aria-label={t('取消', 'Cancel')}
@@ -264,7 +340,11 @@ function Home() {
           <button disabled={binding} onClick={() => dialog.current?.close()}>
             {t('取消', 'Cancel')}
           </button>
-          <button className="primary" disabled={binding} onClick={() => register(pending)}>
+          <button
+            className="primary"
+            disabled={binding}
+            onClick={() => (editKind === 'capture' ? register(pending) : void saveExtra(editKind, pending))}
+          >
             {t('保存', 'Save')}
           </button>
         </footer>

@@ -58,6 +58,311 @@ pub fn ripple(image: &mut image::RgbaImage, x: i32, y: i32, age_ms: u64, right: 
     }
 }
 
+pub fn spotlight(image: &mut image::RgbaImage, cx: i32, cy: i32) {
+    let (width, height) = image.dimensions();
+    let radius = (width.min(height) / 6).clamp(36, 160) as i32;
+    let outer = radius + 18;
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as i32 - cx;
+            let dy = y as i32 - cy;
+            let dist = ((dx * dx + dy * dy) as f32).sqrt();
+            if dist <= radius as f32 {
+                continue;
+            }
+            let fade = if dist >= outer as f32 {
+                0.42
+            } else {
+                1.0 - (dist - radius as f32) / 18.0 * 0.58
+            };
+            let pixel = image.get_pixel_mut(x, y);
+            for i in 0..3 {
+                pixel[i] = (f32::from(pixel[i]) * fade) as u8;
+            }
+        }
+    }
+}
+
+pub fn trail(image: &mut image::RgbaImage, points: &[(i32, i32)]) {
+    let (width, height) = image.dimensions();
+    let n = points.len().max(1);
+    for (index, (x, y)) in points.iter().enumerate() {
+        let alpha = ((index + 1) * 160 / n) as u8;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                if dx * dx + dy * dy > 5 {
+                    continue;
+                }
+                let px = x + dx;
+                let py = y + dy;
+                if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                    continue;
+                }
+                let pixel = image.get_pixel_mut(px as u32, py as u32);
+                let a = u32::from(alpha);
+                pixel[0] = ((255 * a + u32::from(pixel[0]) * (255 - a)) / 255) as u8;
+                pixel[1] = ((214 * a + u32::from(pixel[1]) * (255 - a)) / 255) as u8;
+                pixel[2] = ((90 * a + u32::from(pixel[2]) * (255 - a)) / 255) as u8;
+                pixel[3] = 255;
+            }
+        }
+    }
+}
+
+fn glyph(ch: char) -> [u8; 7] {
+    match ch {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x01, 0x01, 0x01, 0x01, 0x11, 0x11, 0x0E],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0E, 0x11, 0x10, 0x0E, 0x01, 0x11, 0x0E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x0E, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        _ => [0; 7],
+    }
+}
+
+pub fn stamp(image: &mut image::RgbaImage, text: &str) {
+    let label: String = text
+        .chars()
+        .map(|ch| ch.to_ascii_uppercase())
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '+')
+        .take(24)
+        .collect();
+    if label.is_empty() {
+        return;
+    }
+    let scale = 2u32;
+    let pad = 6u32;
+    let width = pad * 2 + label.len() as u32 * 6 * scale;
+    let height = pad * 2 + 7 * scale;
+    let (img_w, img_h) = image.dimensions();
+    if img_w < width + 8 || img_h < height + 8 {
+        return;
+    }
+    let origin_x = 8;
+    let origin_y = img_h - height - 8;
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = image.get_pixel_mut(origin_x + x, origin_y + y);
+            pixel[0] = (u32::from(pixel[0]) * 2 / 5) as u8;
+            pixel[1] = (u32::from(pixel[1]) * 2 / 5) as u8;
+            pixel[2] = (u32::from(pixel[2]) * 2 / 5) as u8;
+            pixel[3] = 255;
+        }
+    }
+    for (index, ch) in label.chars().enumerate() {
+        let bits = glyph(ch);
+        let gx = origin_x + pad + index as u32 * 6 * scale;
+        let gy = origin_y + pad;
+        for (row, line) in bits.iter().enumerate() {
+            for col in 0..5 {
+                if line & (1 << (4 - col)) == 0 {
+                    continue;
+                }
+                for oy in 0..scale {
+                    for ox in 0..scale {
+                        let pixel = image.get_pixel_mut(
+                            gx + col * scale + ox,
+                            gy + row as u32 * scale + oy,
+                        );
+                        *pixel = image::Rgba([255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn combo() -> Option<String> {
+    if cfg!(feature = "smoke-test") {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0i8; 64];
+        let ok = unsafe { gs_record_combo(buf.as_mut_ptr(), buf.len() as u32) };
+        if !ok {
+            return None;
+        }
+        let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        (!text.is_empty()).then_some(text)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let down = |key: i32| unsafe { GetAsyncKeyState(key) < 0 };
+        let mut parts = Vec::new();
+        if down(0x11) {
+            parts.push("Ctrl".to_string());
+        }
+        if down(0x12) {
+            parts.push("Alt".to_string());
+        }
+        if down(0x10) {
+            parts.push("Shift".to_string());
+        }
+        if down(0x5B) || down(0x5C) {
+            parts.push("Win".to_string());
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let mut key = None;
+        for code in 0x30..=0x39 {
+            if down(code) {
+                key = Some(((code as u8) as char).to_string());
+            }
+        }
+        for code in 0x41..=0x5A {
+            if down(code) {
+                key = Some(((code as u8) as char).to_string());
+            }
+        }
+        for (code, name) in [
+            (0x70, "F1"),
+            (0x71, "F2"),
+            (0x72, "F3"),
+            (0x73, "F4"),
+            (0x74, "F5"),
+            (0x75, "F6"),
+            (0x76, "F7"),
+            (0x77, "F8"),
+            (0x78, "F9"),
+            (0x79, "F10"),
+            (0x7A, "F11"),
+            (0x7B, "F12"),
+        ] {
+            if down(code) {
+                key = Some(name.to_string());
+            }
+        }
+        parts.push(key?);
+        Some(parts.join("+"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+pub fn copy_file(path: &std::path::Path) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let raw = std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|_| "copy")?;
+        if unsafe { gs_copy_file(raw.as_ptr()) } {
+            Ok(())
+        } else {
+            Err("copy")
+        }
+    }
+    #[cfg(windows)]
+    {
+        win_copy_file(path)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = path;
+        Err("copy")
+    }
+}
+
+#[cfg(windows)]
+fn win_copy_file(path: &std::path::Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{HANDLE, HWND};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::Ole::CF_HDROP;
+    #[repr(C)]
+    struct DropFiles {
+        p_files: u32,
+        x: i32,
+        y: i32,
+        nc: i32,
+        wide: i32,
+    }
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    let header = std::mem::size_of::<DropFiles>();
+    let bytes = header + wide.len() * 2;
+    unsafe {
+        if OpenClipboard(0 as HWND) == 0 {
+            return Err("copy");
+        }
+        EmptyClipboard();
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if handle.is_null() {
+            CloseClipboard();
+            return Err("copy");
+        }
+        let ptr = GlobalLock(handle) as *mut u8;
+        if ptr.is_null() {
+            CloseClipboard();
+            return Err("copy");
+        }
+        let drop = DropFiles {
+            p_files: header as u32,
+            x: 0,
+            y: 0,
+            nc: 0,
+            wide: 1,
+        };
+        std::ptr::copy_nonoverlapping(
+            (&drop as *const DropFiles).cast::<u8>(),
+            ptr,
+            header,
+        );
+        std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), ptr.add(header), wide.len() * 2);
+        GlobalUnlock(handle);
+        let set = SetClipboardData(CF_HDROP as u32, handle as HANDLE);
+        CloseClipboard();
+        if set.is_null() {
+            Err("copy")
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pointer {
     pub x: i32,
@@ -186,6 +491,8 @@ extern "C" {
         right: *mut bool,
     ) -> bool;
     fn gs_front_app() -> *const std::ffi::c_char;
+    fn gs_record_combo(out: *mut std::ffi::c_char, cap: u32) -> bool;
+    fn gs_copy_file(path: *const std::ffi::c_char) -> bool;
 }
 
 /// H.264 wants even edges. The origin stays; only the far edge is trimmed.
@@ -332,5 +639,18 @@ mod tests {
         let mut faded = image::RgbaImage::from_pixel(24, 24, image::Rgba([10, 10, 10, 255]));
         ripple(&mut faded, 12, 12, 500, false);
         assert_eq!(faded.get_pixel(12, 2).0, [10, 10, 10, 255]);
+    }
+
+    #[test]
+    fn spotlight_darkens_outside_the_pointer_and_trail_marks_recent_points() {
+        let mut image = image::RgbaImage::from_pixel(80, 80, image::Rgba([200, 200, 200, 255]));
+        spotlight(&mut image, 40, 40);
+        assert_eq!(image.get_pixel(40, 40).0, [200, 200, 200, 255]);
+        assert!(image.get_pixel(2, 2).0[0] < 200);
+        let mut trail_image = image::RgbaImage::from_pixel(200, 80, image::Rgba([10, 10, 10, 255]));
+        trail(&mut trail_image, &[(8, 8), (20, 20)]);
+        assert_ne!(trail_image.get_pixel(20, 20).0, [10, 10, 10, 255]);
+        stamp(&mut trail_image, "Cmd+Shift+A");
+        assert_ne!(trail_image.get_pixel(10, 60).0, [10, 10, 10, 255]);
     }
 }

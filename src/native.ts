@@ -193,6 +193,8 @@ export const native = {
     openSettings: () => invoke<PermissionStatus>('guide_permission'),
   } satisfies PermissionAdapter,
   hotkey: (key: string) => invoke<void>('hotkey', { key }),
+  extraHotkey: (kind: 'record' | 'ocr' | 'translate', key: string) =>
+    invoke<void>('extra_hotkey', { kind, key }),
   listen: (
     start: () => void,
     pick: () => void,
@@ -280,11 +282,14 @@ export const native = {
     format: 'mp4' | 'gif',
     zoom: number,
     clicks: boolean,
+    spotlight: boolean,
+    trail: boolean,
+    keys: boolean,
   ) =>
     invoke<string>('record_start', {
       id,
       revision,
-      opts: { cursor, format, zoom, clicks },
+      opts: { cursor, format, zoom, clicks, spotlight, trail, keys },
     }),
   recordPause: () => invoke<void>('record_pause'),
   recordResume: () => invoke<void>('record_resume'),
@@ -293,5 +298,7 @@ export const native = {
   recordShow: (path: string) => invoke<void>('record_show', { path }),
   recordFolder: (path: string) => invoke<void>('record_folder', { path }),
   recordDelete: (path: string) => invoke<void>('record_delete', { path }),
+  recordCopy: (path: string) => invoke<void>('record_copy', { path }),
+  recordSave: (path: string) => invoke<void>('record_save', { path }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

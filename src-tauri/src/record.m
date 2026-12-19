@@ -321,6 +321,64 @@ const char *gs_front_app(void) {
     return name;
 }
 
+bool gs_record_combo(char *out, uint32_t cap) {
+    if (!out || cap < 8)
+        return false;
+    out[0] = 0;
+    CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+    bool cmd = (flags & kCGEventFlagMaskCommand) != 0;
+    bool shift = (flags & kCGEventFlagMaskShift) != 0;
+    bool alt = (flags & kCGEventFlagMaskAlternate) != 0;
+    bool ctrl = (flags & kCGEventFlagMaskControl) != 0;
+    if (!cmd && !shift && !alt && !ctrl)
+        return false;
+    static const struct {
+        CGKeyCode code;
+        const char *name;
+    } keys[] = {{0, "A"},  {1, "S"},  {2, "D"},  {3, "F"},  {4, "H"},  {5, "G"},  {6, "Z"},
+                {7, "X"},  {8, "C"},  {9, "V"},  {11, "B"}, {12, "Q"}, {13, "W"}, {14, "E"},
+                {15, "R"}, {16, "Y"}, {17, "T"}, {18, "1"}, {19, "2"}, {20, "3"}, {21, "4"},
+                {22, "6"}, {23, "5"}, {24, "="}, {25, "9"}, {26, "7"}, {27, "-"}, {28, "8"},
+                {29, "0"}, {31, "O"}, {32, "U"}, {34, "I"}, {35, "P"}, {37, "L"}, {38, "J"},
+                {40, "K"}, {45, "N"}, {46, "M"}, {122, "F1"}, {120, "F2"}, {99, "F3"}, {118, "F4"},
+                {96, "F5"}, {97, "F6"}, {98, "F7"}, {100, "F8"}, {101, "F9"}, {109, "F10"},
+                {103, "F11"}, {111, "F12"}};
+    const char *hit = NULL;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, keys[i].code)) {
+            hit = keys[i].name;
+            break;
+        }
+    }
+    if (!hit)
+        return false;
+    char text[64];
+    text[0] = 0;
+    if (ctrl)
+        strcat(text, "Ctrl+");
+    if (alt)
+        strcat(text, "Alt+");
+    if (shift)
+        strcat(text, "Shift+");
+    if (cmd)
+        strcat(text, "Cmd+");
+    strcat(text, hit);
+    strncpy(out, text, cap - 1);
+    out[cap - 1] = 0;
+    return true;
+}
+
+bool gs_copy_file(const char *path) {
+    if (!path)
+        return false;
+    NSString *file = [NSString stringWithUTF8String:path];
+    if (!file.length)
+        return false;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    return [board writeObjects:@[ [NSURL fileURLWithPath:file] ]];
+}
+
 void gs_record_chrome(void *handle, bool on) {
     NSWindow *window = (__bridge NSWindow *)handle;
     if (on) {

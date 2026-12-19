@@ -157,6 +157,9 @@ type RecordPrefs = {
   seconds: number
   zoom: number
   clicks: boolean
+  spotlight: boolean
+  trail: boolean
+  keys: boolean
 }
 
 function recordPrefs(): RecordPrefs {
@@ -167,6 +170,9 @@ function recordPrefs(): RecordPrefs {
     seconds: 0,
     zoom: 0,
     clicks: false,
+    spotlight: false,
+    trail: false,
+    keys: false,
   }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
@@ -184,6 +190,9 @@ function recordPrefs(): RecordPrefs {
       seconds: format === 'gif' && seconds > 60 ? 60 : seconds,
       zoom,
       clicks: parsed.clicks === true,
+      spotlight: parsed.spotlight === true,
+      trail: parsed.trail === true,
+      keys: parsed.keys === true,
     }
   } catch {
     return fallback
@@ -359,6 +368,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         prefs.format,
         prefs.zoom,
         prefs.clicks,
+        prefs.spotlight,
+        prefs.trail,
+        prefs.keys,
       )
       if (token !== recToken.current) {
         await native.recordCancel().catch(() => {})
@@ -2018,6 +2030,30 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             {t('点击波纹', 'Click ripples')}
           </label>
           <label>
+            <input
+              type="checkbox"
+              checked={prefs.spotlight}
+              onChange={(e) => setPrefs({ ...prefs, spotlight: e.target.checked })}
+            />
+            {t('聚光灯', 'Spotlight')}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={prefs.trail}
+              onChange={(e) => setPrefs({ ...prefs, trail: e.target.checked })}
+            />
+            {t('指针轨迹', 'Pointer trail')}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={prefs.keys}
+              onChange={(e) => setPrefs({ ...prefs, keys: e.target.checked })}
+            />
+            {t('显示快捷键', 'Show shortcuts')}
+          </label>
+          <label>
             {t('跟随放大', 'Follow zoom')}
             <select
               value={prefs.zoom}
@@ -2065,6 +2101,27 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           <div>
             <button type="button" onClick={() => void native.recordShow(rec.path).catch((e) => setError(errorText(e)))}>
               {t('打开文件', 'Open file')}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void native
+                  .recordCopy(rec.path)
+                  .then(() => setNotice(t('已复制文件', 'File copied')))
+                  .catch((e) => setError(errorText(e)))
+              }
+            >
+              {t('复制文件', 'Copy file')}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void native.recordSave(rec.path).catch((e) => {
+                  if (String(e) !== 'dismissed') setError(errorText(e))
+                })
+              }
+            >
+              {t('另存', 'Save as')}
             </button>
             <button type="button" onClick={() => void native.recordFolder(rec.path).catch((e) => setError(errorText(e)))}>
               {t('打开目录', 'Open folder')}

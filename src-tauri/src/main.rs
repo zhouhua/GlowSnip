@@ -78,6 +78,7 @@ struct Desktop {
     starting: std::sync::atomic::AtomicBool,
     current: Mutex<Option<screens::Screens>>,
     shortcut: Mutex<Option<Shortcut>>,
+    extra_keys: Mutex<Vec<(String, Shortcut)>>,
     recording: Mutex<Option<RecJob>>,
     last_record: Mutex<Option<std::path::PathBuf>>,
     ai_cancel: std::sync::atomic::AtomicBool,
@@ -1519,6 +1520,9 @@ fn record_worker(
     let mut was_left = false;
     let mut was_right = false;
     let mut clicks: Vec<(i32, i32, u64, bool)> = Vec::new();
+    let mut trail: Vec<(i32, i32)> = Vec::new();
+    let mut combo = String::new();
+    let mut combo_at = 0u64;
     let _ = live.pull(&mut buffer, &mut generation);
     loop {
         let message = rx.recv_timeout(std::time::Duration::from_millis(
@@ -1572,14 +1576,31 @@ fn record_worker(
         if width != spec.region.w || height != spec.region.h {
             continue;
         }
-        if !spec.marks.is_empty() || spec.clicks || spec.zoom > 1.0 {
+        if !spec.marks.is_empty()
+            || spec.clicks
+            || spec.zoom > 1.0
+            || spec.spotlight
+            || spec.trail
+            || spec.keys
+        {
             if let Some(mut image) =
                 image::RgbaImage::from_raw(width, height, std::mem::take(&mut buffer))
             {
                 if !spec.marks.is_empty() {
                     redaction::flatten(&mut image, spec.region, &spec.marks);
                 }
-                if let Some(pointer) = record::pointer(spec.display, spec.origin, spec.region) {
+                let pointer = record::pointer(spec.display, spec.origin, spec.region);
+                if let Some(pointer) = pointer {
+                    if spec.trail {
+                        trail.push((pointer.x, pointer.y));
+                        if trail.len() > 18 {
+                            trail.remove(0);
+                        }
+                        record::trail(&mut image, &trail);
+                    }
+                    if spec.spotlight {
+                        record::spotlight(&mut image, pointer.x, pointer.y);
+                    }
                     if spec.clicks {
                         let elapsed = clock.elapsed();
                         if pointer.left && !was_left {
@@ -1601,8 +1622,25 @@ fn record_worker(
                             );
                         }
                     }
+                    if spec.keys {
+                        if let Some(next) = record::combo() {
+                            combo = next;
+                            combo_at = clock.elapsed();
+                        }
+                        if !combo.is_empty() && clock.elapsed().saturating_sub(combo_at) <= 900 {
+                            record::stamp(&mut image, &combo);
+                        }
+                    }
                     if spec.zoom > 1.0 {
                         image = record::follow(&image, pointer.x, pointer.y, spec.zoom);
+                    }
+                } else if spec.keys {
+                    if let Some(next) = record::combo() {
+                        combo = next;
+                        combo_at = clock.elapsed();
+                    }
+                    if !combo.is_empty() && clock.elapsed().saturating_sub(combo_at) <= 900 {
+                        record::stamp(&mut image, &combo);
                     }
                 }
                 buffer = image.into_raw();
@@ -1635,6 +1673,9 @@ struct RecSpec {
     cursor: bool,
     zoom: f64,
     clicks: bool,
+    spotlight: bool,
+    trail: bool,
+    keys: bool,
     kind: movie::Kind,
 }
 
@@ -1644,6 +1685,9 @@ struct RecordStart {
     format: String,
     zoom: Option<f64>,
     clicks: Option<bool>,
+    spotlight: Option<bool>,
+    trail: Option<bool>,
+    keys: Option<bool>,
 }
 
 #[tauri::command]
@@ -1658,6 +1702,9 @@ fn record_start(
     let format = opts.format;
     let zoom = opts.zoom;
     let clicks = opts.clicks;
+    let spotlight = opts.spotlight.unwrap_or(false);
+    let trail = opts.trail.unwrap_or(false);
+    let keys = opts.keys.unwrap_or(false);
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
@@ -1714,6 +1761,9 @@ fn record_start(
         cursor,
         zoom,
         clicks: clicks.unwrap_or(false),
+        spotlight,
+        trail,
+        keys,
         kind,
     };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1891,6 +1941,47 @@ fn record_delete(path: String, state: State<Desktop>) -> Result<()> {
 }
 
 #[tauri::command]
+fn record_copy(path: String, state: State<Desktop>) -> Result<()> {
+    let file = saved_recording(&path, &state)?;
+    if !file.is_file() {
+        return Err("record");
+    }
+    record::copy_file(&file)
+}
+
+#[tauri::command]
+async fn record_save(window: WebviewWindow, path: String, state: State<'_, Desktop>) -> Result<()> {
+    let file = saved_recording(&path, &state)?;
+    if !file.is_file() {
+        return Err("record");
+    }
+    let ext = file
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("mp4");
+    let dest = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_file_name(
+            file.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("GlowSnip.mp4"),
+        )
+        .add_filter(ext, &[ext])
+        .save_file()
+        .await
+        .map(|picked| picked.path().to_path_buf())
+        .ok_or("dismissed")?;
+    if dest == file {
+        return Ok(());
+    }
+    if dest.exists() {
+        return Err("exists");
+    }
+    std::fs::copy(&file, &dest).map_err(|_| "save")?;
+    Ok(())
+}
+
+#[tauri::command]
 fn scroll_cancel(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<()> {
     if cfg!(feature = "smoke-test") {
         return Err("denied");
@@ -1964,6 +2055,55 @@ async fn hotkey(window: WebviewWindow, key: String, state: State<'_, Desktop>) -
         }
     }
     *active = Some(next);
+    Ok(())
+}
+
+#[tauri::command]
+fn extra_hotkey(
+    window: WebviewWindow,
+    kind: String,
+    key: String,
+    state: State<Desktop>,
+) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    if !matches!(kind.as_str(), "record" | "ocr" | "translate") {
+        return Err("invalid");
+    }
+    let mut extras = state.extra_keys.lock().map_err(|_| "shortcut")?;
+    if let Some(index) = extras.iter().position(|(name, _)| name == &kind) {
+        let old = extras[index].1;
+        window
+            .global_shortcut()
+            .unregister(old)
+            .map_err(|_| "shortcut")?;
+        extras.remove(index);
+    }
+    if key.is_empty() {
+        return Ok(());
+    }
+    let next = key.parse::<Shortcut>().map_err(|_| "invalid")?;
+    if state.shortcut.lock().map_err(|_| "shortcut")?.as_ref() == Some(&next)
+        || extras.iter().any(|(_, shortcut)| shortcut == &next)
+    {
+        return Err("shortcut");
+    }
+    let event_name = match kind.as_str() {
+        "record" => "capture-record",
+        "ocr" => "capture-ocr",
+        _ => "capture-translate",
+    };
+    window
+        .global_shortcut()
+        .on_shortcut(next, move |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app.emit_to("main", event_name, ());
+            }
+        })
+        .map_err(|_| "shortcut")?;
+    extras.push((kind, next));
     Ok(())
 }
 #[tauri::command]
@@ -2087,6 +2227,9 @@ fn main() {
             record_show,
             record_folder,
             record_delete,
+            record_copy,
+            record_save,
+            extra_hotkey,
             output_size,
             hotkey,
             load_failed,

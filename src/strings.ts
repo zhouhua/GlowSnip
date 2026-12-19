@@ -1,4 +1,9 @@
-export const zh = navigator.language.toLowerCase().startsWith('zh')
+function resolveZh() {
+  const stored = globalThis.localStorage?.getItem('locale')
+  if (stored === 'zh' || stored === 'en') return stored === 'zh'
+  return navigator.language.toLowerCase().startsWith('zh')
+}
+export const zh = resolveZh()
 export const t = (cn: string, en: string) => (zh ? cn : en)
 export const mac = /Mac/.test(navigator.platform)
 export const mod = mac ? '⌘' : 'Ctrl'
