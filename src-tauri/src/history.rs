@@ -201,8 +201,11 @@ impl Library {
         Ok(())
     }
     fn insert(&mut self, doc: &Session, kind: Kind, time: u64) -> Result<()> {
+        self.insert_id(doc, kind, time).map(|_| ())
+    }
+    fn insert_id(&mut self, doc: &Session, kind: Kind, time: u64) -> Result<u64> {
         if !self.catalog.policy.enabled && !matches!(kind, Kind::Edit | Kind::Import) {
-            return Ok(());
+            return Ok(0);
         }
         let mut id = time * 1000;
         while self.file(id, "image").exists() || self.catalog.get(id).is_ok() {
@@ -250,7 +253,7 @@ impl Library {
         if result.is_err() && self.catalog.get(id).is_err() {
             let _ = self.erase(id);
         }
-        result
+        result.map(|_| id)
     }
     fn load(&self, id: u64, session: u64) -> Result<Session> {
         let item = self.catalog.get(id)?;
@@ -358,6 +361,17 @@ fn with<T>(app: &AppHandle, f: impl FnOnce(&mut Library) -> Result<T>) -> Result
     let state = app.state::<History>();
     let mut slot = state.library(app)?;
     f(slot.as_mut().ok_or("storage")?)
+}
+pub fn keep_favorite(app: &AppHandle, doc: Session) -> Result<()> {
+    with(app, |lib| {
+        let id = lib.insert_id(&doc, Kind::Import, now())?;
+        if id == 0 {
+            return Err("historyWrite");
+        }
+        lib.update(Change::Favorite { id, value: true })
+    })?;
+    let _ = app.emit_to("main", "history-changed", ());
+    Ok(())
 }
 pub fn completed(app: &AppHandle, doc: Session, kind: Kind) {
     let result = with(app, |lib| lib.insert(&doc, kind, now()));

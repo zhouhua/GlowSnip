@@ -168,6 +168,15 @@ export function Library(props: Props) {
     const timer = setTimeout(() => setMessage(''), 1800)
     return () => clearTimeout(timer)
   }, [message])
+  useEffect(() => {
+    if (!native.available) return
+    const sub = native.onPage((next) => {
+      if (next === 'history' || next === 'settings') changePage(next)
+    })
+    return () => {
+      void sub.then((stop) => stop())
+    }
+  }, [])
   function changePage(next: Page) {
     setMessage('')
     setPage(next)

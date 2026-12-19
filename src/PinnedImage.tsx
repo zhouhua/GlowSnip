@@ -21,6 +21,9 @@ import {
   ScanText,
   Languages,
   Sparkles,
+  Crop,
+  Star,
+  EyeOff,
 } from 'lucide-react'
 import { native, type PinCommand, type PinInfo } from './native'
 import { readPrefs, type Output } from './exportSettings'
@@ -101,6 +104,7 @@ export function PinnedImage({ id }: { id: number }) {
         if (cmd.op === 'through' && next.through)
           setNotice(t('按住 Option / Alt 临时操作', 'Hold Option / Alt to interact'))
         if (cmd.op === 'copy') setNotice(t('已复制', 'Copied'))
+        if (cmd.op === 'star') setNotice(t('已收藏', 'Favorited'))
       }
     } catch (e) {
       if (e !== 'dismissed') setNotice(errorText(e))
@@ -197,12 +201,15 @@ export function PinnedImage({ id }: { id: number }) {
         ? undefined
         : {
             left: clamp(x - 52, 4, innerWidth - 108),
-            top: clamp(y - 52, 4, Math.max(4, innerHeight - 280)),
+            top: clamp(y - 52, 4, Math.max(4, innerHeight - 340)),
           },
     )
   }
   const actions = [
     ['edit', Pencil, t('二次标注', 'Annotate') + ' · ' + mod + '+E'],
+    ['crop', Crop, t('裁切', 'Crop')],
+    ['star', Star, t('收藏', 'Favorite')],
+    ['hide', EyeOff, t('隐藏', 'Hide')],
     ['ocr', ScanText, t('识别文字', 'Recognize text')],
     ['translate', Languages, t('翻译', 'Translate')],
     ['ai', Sparkles, t('AI 助手', 'AI assistant')],
@@ -315,11 +322,21 @@ export function PinnedImage({ id }: { id: number }) {
               <button
                 data-action={op}
                 disabled={
-                  (info.locked && ['edit', 'zoom', 'fold', 'turn', 'flip', 'flipv'].includes(op)) ||
+                  (info.locked &&
+                    ['edit', 'crop', 'zoom', 'fold', 'turn', 'flip', 'flipv'].includes(op)) ||
                   (info.folded &&
-                    ['edit', 'zoom', 'turn', 'flip', 'flipv', 'ocr', 'translate', 'ai', 'pick'].includes(
-                      op,
-                    ))
+                    [
+                      'edit',
+                      'crop',
+                      'zoom',
+                      'turn',
+                      'flip',
+                      'flipv',
+                      'ocr',
+                      'translate',
+                      'ai',
+                      'pick',
+                    ].includes(op))
                 }
                 aria-label={label}
                 title={label}
@@ -347,7 +364,7 @@ export function PinnedImage({ id }: { id: number }) {
                     setMenu(undefined)
                     setPick(true)
                     setNotice(t('单击取色，Tab 切换格式', 'Click to pick, Tab to change format'))
-                  }
+                  }                   else if (op === 'crop') void run({ op: 'edit' })
                   else void run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })
                 }}
               >

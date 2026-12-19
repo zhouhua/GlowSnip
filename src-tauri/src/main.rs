@@ -1335,6 +1335,73 @@ fn scroll_finish(window: WebviewWindow, id: u64, state: State<Desktop>) -> Resul
     Ok(edit)
 }
 
+fn scroll_image(window: &WebviewWindow, id: u64, state: &Desktop) -> Result<image::RgbaImage> {
+    state.access(window.label(), id, |a| {
+        Ok(a.scroll.as_ref().ok_or("scroll")?.roll.image().clone())
+    })
+}
+
+#[tauri::command]
+async fn scroll_output(
+    window: WebviewWindow,
+    id: u64,
+    pdf: bool,
+    state: State<'_, Desktop>,
+) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let image = scroll_image(&window, id, &state)?;
+    let output = output::Output {
+        format: if pdf {
+            output::Format::Pdf
+        } else {
+            output::Format::Png
+        },
+        ..output::Output::default()
+    };
+    let dest = output::destination(&window, output.format, false).await?;
+    let bytes = output::encode(&image, output)?;
+    state.access(window.label(), id, |a| {
+        if a.scroll.is_none() {
+            return Err("stale");
+        }
+        std::fs::write(&dest, bytes).map_err(|_| "save")
+    })?;
+    output::remember(window.app_handle(), &dest);
+    Ok(())
+}
+
+#[tauri::command]
+async fn scroll_slices(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<u32> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let image = scroll_image(&window, id, &state)?;
+    let folder = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .pick_folder()
+        .await
+        .ok_or("dismissed")?;
+    let slices = output::slices(&image);
+    let stamp = output::local_stamp();
+    state.access(window.label(), id, |a| {
+        if a.scroll.is_none() {
+            return Err("stale");
+        }
+        for (i, slice) in slices.iter().enumerate() {
+            let path = output::unused_file(
+                folder.path(),
+                &format!("GlowSnip-{stamp}-{}", i + 1),
+                "png",
+            );
+            std::fs::write(path, session::png(slice)?).map_err(|_| "save")?;
+        }
+        Ok(())
+    })?;
+    Ok(slices.len() as u32)
+}
+
 fn record_file(app: &AppHandle, extension: &str) -> Result<std::path::PathBuf> {
     let dir = output::remembered(app)
         .or_else(|| {
@@ -1909,6 +1976,8 @@ fn main() {
             scroll_apply,
             scroll_undo,
             scroll_finish,
+            scroll_output,
+            scroll_slices,
             scroll_cancel,
             record_start,
             record_pause,
@@ -1939,6 +2008,9 @@ fn main() {
             let picker = item("picker", "取色", "Color picker")?;
             let delay = item("delay", "延时截图…", "Delayed capture…")?;
             let capture = item("capture", "截图", "Capture")?;
+            let history_item = item("history", "历史记录", "History")?;
+            let prefs_item = item("settings", "偏好设置", "Preferences")?;
+            let pins_toggle = item("pins-toggle", "显示或隐藏贴图", "Show or hide pins")?;
             let open = item("open", "打开 GlowSnip", "Open GlowSnip")?;
             let quit = item("quit", "退出", "Quit")?;
             let settings = pin::install(app.handle());
@@ -1980,7 +2052,20 @@ fn main() {
                 true,
                 &[&reopen, &reset, &sep, &auto, &snap, &recent, &clear],
             )?;
-            let menu = Menu::with_items(app, &[&open, &capture, &picker, &delay, &pins, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open,
+                    &capture,
+                    &picker,
+                    &delay,
+                    &history_item,
+                    &prefs_item,
+                    &pins,
+                    &pins_toggle,
+                    &quit,
+                ],
+            )?;
             tauri::tray::TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
@@ -1997,6 +2082,15 @@ fn main() {
                     "capture" => {
                         let _ = app.emit_to("main", "capture", ());
                     }
+                    "history" => {
+                        show_home(app);
+                        let _ = app.emit_to("main", "page", "history");
+                    }
+                    "settings" => {
+                        show_home(app);
+                        let _ = app.emit_to("main", "page", "settings");
+                    }
+                    "pins-toggle" => pin::panel::toggle_hidden(app),
                     "open" => show_home(app),
                     id if id.starts_with("pin-") => pin::menu_event(app, id),
                     "quit" => app.exit(0),

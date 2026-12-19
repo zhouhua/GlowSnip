@@ -1009,7 +1009,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     if (origin && !side && !contains(origin, p)) return
     if (!origin && meta.multi) void claimScreen()
     setFocus(editing?.index)
-    if (pin && !editing && !tool) return
+    if (pin?.history && !editing && !tool) return
     if (tool === 'text' && origin && !side && !editing) {
       e.preventDefault()
       setError('')
@@ -1388,7 +1388,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       }
       if (cmd && k === 'a') {
         e.preventDefault()
-        if (!pin) void apply({ op: 'select', value: full(meta) })
+        if (!pin?.history) void apply({ op: 'select', value: full(meta) })
         return
       }
       if (cmd && k === 'z') {
@@ -1411,7 +1411,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             op: 'replace',
             value: { index: focus, mark: transform(current, data.region, '', dx, dy) },
           })
-        } else if (!pin) void apply({ op: 'select', value: move(data.region, dx, dy, meta) })
+        } else if (!pin?.history) void apply({ op: 'select', value: move(data.region, dx, dy, meta) })
       }
     }
     window.addEventListener('keydown', keys)
@@ -2056,6 +2056,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               .catch((e) => setError(errorText(e)))
           }}
           finish={() => void finishScroll()}
+          save={(pdf) => {
+            void native.scrollOutput(id, pdf).catch((e) => {
+              if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+            })
+          }}
+          slices={() => {
+            void native.scrollSlices(id).catch((e) => {
+              if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+            })
+          }}
           close={() => {
             scrollRun.current = false
             void native.scrollCancel(id)

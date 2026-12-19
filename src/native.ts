@@ -82,6 +82,8 @@ export type PinCommand =
         | 'top'
         | 'edit'
         | 'discard'
+        | 'hide'
+        | 'star'
     }
   | { op: 'copy' | 'save'; output?: Output; quick?: boolean }
   | { op: 'drag'; shift: boolean }
@@ -178,6 +180,7 @@ export const native = {
   available: isTauri(),
   start: (glow: boolean, picker = false) => invoke<void>('begin', { glow, picker }),
   onDelay: (fn: () => void) => listen('delay', fn),
+  onPage: (fn: (page: string) => void) => listen<string>('page', (event) => fn(event.payload)),
   pick: (id: number, x: number, y: number, mode: number) =>
     invoke<void>('pick', { id, x, y, mode }),
   palette: (c: number, mode: number, action: string) =>
@@ -256,6 +259,8 @@ export const native = {
     invoke<ScrollState>('scroll_apply', { id, forward, shift }),
   scrollUndo: (id: number) => invoke<ScrollState>('scroll_undo', { id }),
   scrollFinish: (id: number) => invoke<Edit>('scroll_finish', { id }),
+  scrollOutput: (id: number, pdf: boolean) => invoke<void>('scroll_output', { id, pdf }),
+  scrollSlices: (id: number) => invoke<number>('scroll_slices', { id }),
   scrollCancel: (id: number) => invoke<void>('scroll_cancel', { id }),
   recordStart: (id: number, revision: number, cursor: boolean, format: 'mp4' | 'gif') =>
     invoke<string>('record_start', { id, revision, cursor, format }),

@@ -142,21 +142,63 @@ fn jpeg(image: &RgbaImage, quality: u8) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn pdf(jpeg: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let content = format!("q\n{width} 0 0 {height} 0 0 cm\n/Im Do\nQ\n");
-    let mut objects = vec![
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>").into_bytes(),
-    ];
-    let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
-    stream.extend(content.as_bytes());
-    stream.extend(b"endstream");
-    objects.push(stream);
-    let mut image = format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()).into_bytes();
-    image.extend(jpeg);
-    image.extend(b"\nendstream");
-    objects.push(image);
+fn long_image(width: u32, height: u32) -> bool {
+    height > 4096
+        || width > 4096
+        || height > width.saturating_mul(3)
+        || width > height.saturating_mul(3)
+}
+
+pub fn slices(image: &RgbaImage) -> Vec<RgbaImage> {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 || !long_image(width, height) {
+        return vec![image.clone()];
+    }
+    let mut out = Vec::new();
+    if height >= width {
+        let page = width.max(1);
+        let mut y = 0;
+        while y < height {
+            let h = (height - y).min(page);
+            out.push(image::imageops::crop_imm(image, 0, y, width, h).to_image());
+            y += h;
+        }
+    } else {
+        let page = height.max(1);
+        let mut x = 0;
+        while x < width {
+            let w = (width - x).min(page);
+            out.push(image::imageops::crop_imm(image, x, 0, w, height).to_image());
+            x += w;
+        }
+    }
+    out
+}
+
+fn pdf(pages: &[(Vec<u8>, u32, u32)]) -> Vec<u8> {
+    let mut objects = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()];
+    let kids = (0..pages.len())
+        .map(|i| format!("{} 0 R", 3 + i * 3))
+        .collect::<Vec<_>>()
+        .join(" ");
+    objects.push(format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes());
+    for (i, (jpeg, width, height)) in pages.iter().enumerate() {
+        let page = 3 + i * 3;
+        let content_id = page + 1;
+        let image_id = page + 2;
+        objects.push(
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents {content_id} 0 R /Resources << /XObject << /Im {image_id} 0 R >> >> >>").into_bytes(),
+        );
+        let content = format!("q\n{width} 0 0 {height} 0 0 cm\n/Im Do\nQ\n");
+        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        stream.extend(content.as_bytes());
+        stream.extend(b"endstream");
+        objects.push(stream);
+        let mut image = format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()).into_bytes();
+        image.extend(jpeg);
+        image.extend(b"\nendstream");
+        objects.push(image);
+    }
     let mut body = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
@@ -199,8 +241,12 @@ pub fn encode(image: &RgbaImage, output: Output) -> Result<Vec<u8>> {
             Ok(bytes)
         }
         Format::Pdf => {
-            let encoded = jpeg(&image, quality(output)?)?;
-            Ok(pdf(&encoded, image.width(), image.height()))
+            let quality = quality(output)?;
+            let mut pages = Vec::new();
+            for slice in slices(&image) {
+                pages.push((jpeg(&slice, quality)?, slice.width(), slice.height()));
+            }
+            Ok(pdf(&pages))
         }
     }
 }
@@ -402,6 +448,10 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
         assert!(pdf.windows(2).any(|pair| pair == [0xff, 0xd8]));
         assert!(pdf.ends_with(b"%%EOF"));
+        assert!(String::from_utf8_lossy(&pdf).contains("/Count 1"));
+        let tall = encode(&solid(4, 16, [9, 8, 7, 255]), jpeg_out).unwrap();
+        assert!(String::from_utf8_lossy(&tall).contains("/Count 4"));
+        assert_eq!(slices(&solid(4, 16, [9, 8, 7, 255])).len(), 4);
         let mut small = Output {
             scale: 100,
             pixel_scale: 2.0,

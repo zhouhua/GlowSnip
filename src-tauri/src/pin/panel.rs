@@ -248,3 +248,29 @@ pub async fn pin_group(
     let _ = window.emit_to("main", "pins-changed", ());
     Ok(())
 }
+
+pub fn toggle_hidden(app: &tauri::AppHandle) {
+    if cfg!(feature = "smoke-test") {
+        return;
+    }
+    let pins = app.state::<Pins>();
+    let ids = match pins.windows.lock() {
+        Ok(map) => map
+            .iter()
+            .filter(|(_, pin)| pin.visible)
+            .map(|(&id, _)| id)
+            .collect::<Vec<_>>(),
+        Err(_) => return,
+    };
+    let windows = ids
+        .into_iter()
+        .filter_map(|id| app.get_webview_window(&format!("pin-{id}")))
+        .collect::<Vec<_>>();
+    let hide = windows
+        .iter()
+        .any(|window| window.is_visible().unwrap_or(false));
+    for window in windows {
+        let _ = if hide { window.hide() } else { window.show() };
+    }
+    let _ = app.emit_to("main", "pins-changed", ());
+}

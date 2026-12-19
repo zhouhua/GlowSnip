@@ -11,6 +11,8 @@ type Props = {
   apply: (forward: boolean, shift: number) => void
   undo: () => void
   finish: () => void
+  save: (pdf: boolean) => void
+  slices: () => void
   close: () => void
 }
 
@@ -23,6 +25,8 @@ export function ScrollSheet({
   apply,
   undo,
   finish,
+  save,
+  slices,
   close,
 }: Props) {
   const [shift, setShift] = useState(view.guess)
@@ -81,6 +85,13 @@ export function ScrollSheet({
           </>
         )}
         <button onClick={undo}>{t('撤销一段', 'Undo segment')}</button>
+        {!running && (
+          <>
+            <button onClick={() => save(false)}>{t('保存', 'Save')}</button>
+            <button onClick={() => save(true)}>{t('导出 PDF', 'Export PDF')}</button>
+            <button onClick={slices}>{t('分段导出', 'Export slices')}</button>
+          </>
+        )}
         <button className="primary" onClick={finish}>
           {t('完成拼接', 'Use stitched image')}
         </button>

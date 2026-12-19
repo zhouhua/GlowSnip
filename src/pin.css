@@ -89,7 +89,10 @@
     [data-action='turn'],
     [data-action='flip'],
     [data-action='flipv'],
-    [data-action='pick']
+    [data-action='pick'],
+    [data-action='crop'],
+    [data-action='star'],
+    [data-action='hide']
   ) {
   display: none;
 }

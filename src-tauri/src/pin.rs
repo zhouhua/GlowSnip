@@ -187,9 +187,6 @@ impl Pins {
     }
     pub fn edit(&self, label: &str, id: u64, revision: u64, action: Action) -> Result<Edit> {
         self.access(label, id, |pin| {
-            if matches!(action, Action::Select(_)) {
-                return Err("invalid");
-            }
             pin.draft.as_mut().ok_or("stale")?.apply(revision, action)
         })
     }
@@ -502,6 +499,8 @@ pub enum Command {
     Flip {
         horizontal: bool,
     },
+    Hide,
+    Star,
 }
 pub(crate) fn rendered(window: &WebviewWindow, id: u64, revision: u64) -> Result<image::RgbaImage> {
     window
@@ -754,25 +753,46 @@ async fn run_command(
             });
         }
         Commit { .. } | Discard => {
-            let (pos, size) = pins.access(window.label(), id, |p| p.restore.ok_or("stale"))?;
+            let (pos, _) = pins.access(window.label(), id, |p| p.restore.ok_or("stale"))?;
             // Leave the editor in place on disk/keychain failure. Never publish a
             // replacement in memory while its previous pixels remain on disk.
             let next = pins.access(window.label(), id, |p| {
                 if let Commit { revision } = command {
                     let doc = snapshot(p.draft.as_ref().ok_or("stale")?, revision)?;
-                    pins.record(&p.layout, Some(&doc))?;
+                    let layout = Layout {
+                        original: [doc.image.width(), doc.image.height()],
+                        ..p.layout.clone()
+                    };
+                    pins.record(&layout, Some(&doc))?;
                     p.doc = doc;
+                    p.layout = layout;
                 }
                 p.draft = None;
                 p.restore = None;
                 Ok(p.info())
             })?;
+            let layout = pins.access(window.label(), id, |p| Ok(p.layout.clone()))?;
+            let size = manage::dimensions(&layout, min_size(&window)?);
             if place(&window, pos, size).is_err()
                 || platform::pin_alpha(&window, info.alpha).is_err()
             {
                 let _ = window.emit_to("main", "failure", "window");
             }
             return Ok(next);
+        }
+        Hide => {
+            if cfg!(feature = "smoke-test") {
+                return Err("denied");
+            }
+            window.hide().map_err(|_| "window")?;
+            return Ok(info);
+        }
+        Star => {
+            let doc = pins.access(window.label(), id, |p| {
+                snapshot(&p.doc, p.doc.edit.revision)
+            })?;
+            crate::history::keep_favorite(window.app_handle(), doc)?;
+            return Ok(info);
         }
         Turn { .. } | Flip { .. } => {
             let op = match command {
@@ -890,6 +910,27 @@ mod tests {
         assert_eq!(pin.image.dimensions(), (40, 30));
         assert_eq!(pin.image, original.render(2).unwrap());
         assert!(pin.edit.marks.is_empty());
+    }
+    #[test]
+    fn recropping_a_pin_keeps_only_the_new_pixels() {
+        let mut pin = snapshot(&crop(), 1).unwrap();
+        pin.apply(
+            1,
+            Action::Select(Region {
+                x: 4,
+                y: 5,
+                w: 12,
+                h: 10,
+            }),
+        )
+        .unwrap();
+        let next = snapshot(&pin, pin.edit.revision).unwrap();
+        assert_eq!(next.image.dimensions(), (12, 10));
+        assert_eq!(
+            next.image.get_pixel(0, 0).0,
+            pin.render(pin.edit.revision).unwrap().get_pixel(0, 0).0
+        );
+        assert_ne!(next.image.dimensions(), pin.image.dimensions());
     }
     #[test]
     fn pin_rejects_other_windows_and_released_ids() {
