@@ -615,12 +615,24 @@ impl WinMovie {
 struct WinLive {
     origin: (i32, i32),
     region: Region,
+    live: Option<crate::wgc::Live>,
 }
 
 #[cfg(windows)]
 impl WinLive {
     fn open(origin: (i32, i32), region: Region) -> Result<Self> {
-        Ok(Self { origin, region })
+        let live = crate::wgc::Live::open(
+            origin.0 + region.x as i32,
+            origin.1 + region.y as i32,
+            region.w,
+            region.h,
+        )
+        .ok();
+        Ok(Self {
+            origin,
+            region,
+            live,
+        })
     }
 
     fn pull(&self, into: &mut [u8]) -> Result<()> {
@@ -630,6 +642,14 @@ impl WinLive {
         let bytes = region.w as usize * region.h as usize * 4;
         if into.len() < bytes {
             return Err("record");
+        }
+        if let Some(live) = &self.live {
+            if let Ok(image) = live.pull() {
+                if image.as_raw().len() == bytes {
+                    into[..bytes].copy_from_slice(image.as_raw());
+                    return Ok(());
+                }
+            }
         }
         unsafe {
             let mut bmp = BITMAPINFO::default();

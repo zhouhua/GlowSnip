@@ -107,6 +107,21 @@ dialog footer,
 .pref + .pref {
   border-top: 1px solid var(--line);
 }
+.pref-stack {
+  flex-wrap: wrap;
+  padding: 8px 0;
+}
+.pref-stack input {
+  flex: 1 1 180px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: var(--paper);
+}
+.pref-stack small {
+  flex: 1 1 100%;
+}
 .pref > svg {
   color: var(--sub);
 }
@@ -805,6 +820,72 @@ dialog .primary {
 }
 .quiet .light {
   opacity: 0.62;
+}
+.edge-hint {
+  inset: 0;
+  pointer-events: none;
+}
+.edge-hint i {
+  position: absolute;
+  background: #fff;
+  box-shadow: 0 0 0 1px #17192b;
+}
+.edge-n,
+.edge-s {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+.edge-n {
+  top: 0;
+}
+.edge-s {
+  bottom: 0;
+}
+.edge-w,
+.edge-e {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+.edge-w {
+  left: 0;
+}
+.edge-e {
+  right: 0;
+}
+.edge-nw,
+.edge-ne,
+.edge-sw,
+.edge-se {
+  width: 10px;
+  height: 10px;
+  background: none;
+  box-shadow: none;
+}
+.edge-nw {
+  top: 0;
+  left: 0;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+}
+.edge-ne {
+  top: 0;
+  right: 0;
+  border-top: 2px solid #fff;
+  border-right: 2px solid #fff;
+}
+.edge-sw {
+  bottom: 0;
+  left: 0;
+  border-bottom: 2px solid #fff;
+  border-left: 2px solid #fff;
+}
+.edge-se {
+  right: 0;
+  bottom: 0;
+  border-right: 2px solid #fff;
+  border-bottom: 2px solid #fff;
 }
 .grip {
   width: 16px;

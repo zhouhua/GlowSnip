@@ -361,4 +361,78 @@ export const native = {
   recordLaser: (x: number, y: number) => invoke<void>('record_laser', { x, y }),
   recordMic: (on: boolean) => invoke<void>('record_mic', { on }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
+  updateConfig: () =>
+    invoke<{
+      feed: string
+      auto: boolean
+      skip: string
+      current: string
+      latest: string
+      url: string
+      notes: string
+      newer: boolean
+    }>('update_config'),
+  updateSave: (feed: string, auto: boolean) =>
+    invoke<{
+      feed: string
+      auto: boolean
+      skip: string
+      current: string
+      latest: string
+      url: string
+      notes: string
+      newer: boolean
+    }>('update_save', { feed, auto }),
+  updateCheck: () =>
+    invoke<{
+      feed: string
+      auto: boolean
+      skip: string
+      current: string
+      latest: string
+      url: string
+      notes: string
+      newer: boolean
+    }>('update_check'),
+  updateSkip: (version: string) =>
+    invoke<{
+      feed: string
+      auto: boolean
+      skip: string
+      current: string
+      latest: string
+      url: string
+      notes: string
+      newer: boolean
+    }>('update_skip', { version }),
+  onUpdate: (
+    fn: (status: {
+      feed: string
+      auto: boolean
+      skip: string
+      current: string
+      latest: string
+      url: string
+      notes: string
+      newer: boolean
+    }) => void,
+  ) =>
+    listen<{
+      feed: string
+      auto: boolean
+      skip: string
+      current: string
+      latest: string
+      url: string
+      notes: string
+      newer: boolean
+    }>('update-available', (event) => fn(event.payload)),
+  mcpConfig: () =>
+    invoke<{ enabled: boolean; running: boolean; port: number; token: string }>('mcp_config'),
+  mcpSave: (enabled: boolean, port: number) =>
+    invoke<{ enabled: boolean; running: boolean; port: number; token: string }>('mcp_save', {
+      enabled,
+      port,
+    }),
+  mcpRotate: () => invoke<{ enabled: boolean; running: boolean; port: number; token: string }>('mcp_rotate'),
 }

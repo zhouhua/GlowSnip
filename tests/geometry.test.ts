@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fit, full, lensView, move, position, region, resize, toPixel, zoomLens, type Point } from '../src/geometry'
+import { edgeSides, fit, full, lensView, move, position, region, resize, toPixel, zoomLens, type Point } from '../src/geometry'
 
 const image = { width: 1600, height: 1200 }
 
@@ -42,6 +42,27 @@ describe('physical pixel boundaries', () => {
 it('keeps the expanded toolbar and both rows visible near the lower right corner', () => {
   const p = position({ x: 660, y: 520, w: 138, h: 55 }, 800, 600, true)
   expect(p).toEqual({ left: 228, top: 468, panelTop: -52 })
+})
+
+it('marks selection sides whose outer glow has no room', () => {
+  expect(edgeSides({ x: 0, y: 40, w: 120, h: 80 }, { x: 0, y: 0, w: 800, h: 600 })).toEqual({
+    n: false,
+    s: false,
+    w: true,
+    e: false,
+  })
+  expect(edgeSides({ x: 700, y: 540, w: 100, h: 60 }, { x: 0, y: 0, w: 800, h: 600 })).toEqual({
+    n: false,
+    s: true,
+    w: false,
+    e: true,
+  })
+  expect(edgeSides({ x: 40, y: 40, w: 120, h: 80 }, { x: 0, y: 0, w: 800, h: 600 })).toEqual({
+    n: false,
+    s: false,
+    w: false,
+    e: false,
+  })
 })
 
 it('zooms a fitted history view around the pointer', () => {

@@ -54,6 +54,15 @@ function Home() {
   const [keyError, setKeyError] = useState('')
   const [keyFails, setKeyFails] = useState<string[]>([])
   const [welcome, setWelcome] = useState(() => localStorage.welcomed !== '1')
+  const [feed, setFeed] = useState('')
+  const [autoUpdate, setAutoUpdate] = useState(true)
+  const [updateNote, setUpdateNote] = useState('')
+  const [updateUrl, setUpdateUrl] = useState('')
+  const [latest, setLatest] = useState('')
+  const [mcpOn, setMcpOn] = useState(false)
+  const [mcpPort, setMcpPort] = useState(17321)
+  const [mcpToken, setMcpToken] = useState('')
+  const [mcpRunning, setMcpRunning] = useState(false)
   const running = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
   async function start(picker = false, intent = '') {
@@ -91,6 +100,33 @@ function Home() {
   useEffect(() => {
     if (!native.available) return
     void native.autostartGet().then(setAutostart).catch(() => {})
+    void native
+      .updateConfig()
+      .then((status) => {
+        setFeed(status.feed)
+        setAutoUpdate(status.auto)
+      })
+      .catch(() => {})
+    void native
+      .mcpConfig()
+      .then((status) => {
+        setMcpOn(status.enabled)
+        setMcpPort(status.port)
+        setMcpToken(status.token)
+        setMcpRunning(status.running)
+      })
+      .catch(() => {})
+    const updates = native.onUpdate((status) => {
+      if (!status.newer) return
+      setLatest(status.latest)
+      setUpdateUrl(status.url)
+      setUpdateNote(
+        t(`发现新版本 ${status.latest}`, `Version ${status.latest} is available`),
+      )
+    })
+    return () => {
+      void updates.then((off) => off())
+    }
   }, [])
   useEffect(() => {
     if (!native.available) return
@@ -339,6 +375,140 @@ function Home() {
               <option value="zh">简体中文</option>
               <option value="en">English</option>
             </select>
+          </div>
+          <div className="pref pref-stack">
+            <span>{t('检查更新', 'Check for updates')}</span>
+            <button
+              className="toggle"
+              aria-label={t('自动检查更新', 'Check for updates automatically')}
+              aria-pressed={autoUpdate}
+              disabled={!native.available}
+              onClick={() => {
+                const next = !autoUpdate
+                setAutoUpdate(next)
+                void native.updateSave(feed, next).catch((e) => setFailure(e))
+              }}
+            >
+              <i />
+            </button>
+            <input
+              value={feed}
+              aria-label={t('更新地址', 'Update feed')}
+              placeholder={t('GitHub 仓库或 https JSON 地址', 'GitHub repo or https JSON URL')}
+              onChange={(e) => setFeed(e.target.value)}
+              onBlur={() => {
+                if (!native.available) return
+                void native.updateSave(feed, autoUpdate).catch((e) => setFailure(e))
+              }}
+            />
+            <button
+              disabled={!native.available}
+              onClick={() => {
+                void native
+                  .updateSave(feed, autoUpdate)
+                  .then(() => native.updateCheck())
+                  .then((status) => {
+                    setLatest(status.latest)
+                    setUpdateUrl(status.url)
+                    setUpdateNote(
+                      status.newer
+                        ? t(`发现新版本 ${status.latest}`, `Version ${status.latest} is available`)
+                        : t('已是当前发布的最新版本。', 'This is the latest published version.'),
+                    )
+                  })
+                  .catch((e) => setFailure(e))
+              }}
+            >
+              {t('立即检查', 'Check now')}
+            </button>
+            {updateNote && <small>{updateNote}</small>}
+            {updateUrl && latest && (
+              <>
+                <button
+                  onClick={() => {
+                    void native.openLink(updateUrl).catch((e) => setFailure(e))
+                  }}
+                >
+                  {t('打开发布页', 'Open release page')}
+                </button>
+                <button
+                  onClick={() => {
+                    void native
+                      .updateSkip(latest)
+                      .then(() => {
+                        setUpdateNote('')
+                        setUpdateUrl('')
+                      })
+                      .catch((e) => setFailure(e))
+                  }}
+                >
+                  {t('跳过此版本', 'Skip this version')}
+                </button>
+              </>
+            )}
+          </div>
+          <div className="pref pref-stack">
+            <span>{t('本地插件接口', 'Local plugin interface')}</span>
+            <button
+              className="toggle"
+              aria-label={t('本地插件接口', 'Local plugin interface')}
+              aria-pressed={mcpOn}
+              disabled={!native.available}
+              onClick={() => {
+                const next = !mcpOn
+                void native
+                  .mcpSave(next, mcpPort)
+                  .then((status) => {
+                    setMcpOn(status.enabled)
+                    setMcpRunning(status.running)
+                    setMcpToken(status.token)
+                    setMcpPort(status.port)
+                  })
+                  .catch((e) => setFailure(e))
+              }}
+            >
+              <i />
+            </button>
+            <input
+              type="number"
+              min={1024}
+              max={65535}
+              value={mcpPort}
+              aria-label={t('插件端口', 'Plugin port')}
+              onChange={(e) => setMcpPort(Number(e.target.value) || 17321)}
+              onBlur={() => {
+                if (!native.available || !mcpOn) return
+                void native
+                  .mcpSave(true, mcpPort)
+                  .then((status) => setMcpRunning(status.running))
+                  .catch((e) => setFailure(e))
+              }}
+            />
+            <small>
+              {mcpRunning
+                ? t('仅本机 127.0.0.1 可连接，只读已遮挡历史。', 'Only 127.0.0.1 can connect. Read-only redacted history.')
+                : t('默认关闭。打开后可供本机 MCP 客户端读取已遮挡历史。', 'Off by default. When on, a local MCP client can read redacted history.')}
+            </small>
+            {mcpToken && (
+              <button
+                onClick={() => {
+                  void native.copyText(mcpToken).catch((e) => setFailure(e))
+                }}
+              >
+                {t('复制令牌', 'Copy token')}
+              </button>
+            )}
+            <button
+              disabled={!native.available}
+              onClick={() => {
+                void native
+                  .mcpRotate()
+                  .then((status) => setMcpToken(status.token))
+                  .catch((e) => setFailure(e))
+              }}
+            >
+              {t('更换令牌', 'Rotate token')}
+            </button>
           </div>
         </>
       }

@@ -175,12 +175,70 @@ mod win {
         }
     }
     fn capture_screen(b: RECT) -> Result<Capture> {
+        let w = b.right - b.left;
+        let h = b.bottom - b.top;
+        if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 64000000 {
+            return Err("capture");
+        }
+        let image = capture_area(b.left, b.top, w as u32, h as u32)?;
         unsafe {
-            let w = b.right - b.left;
-            let h = b.bottom - b.top;
-            if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 64000000 {
-                return Err("capture");
+            let mut list = Candidates {
+                screen: b,
+                windows: vec![],
+            };
+            EnumWindows(Some(each), std::ptr::addr_of_mut!(list) as LPARAM);
+            Ok(Capture {
+                image,
+                windows: list.windows,
+                origin: (b.left, b.top),
+            })
+        }
+    }
+    pub fn capture_area(left: i32, top: i32, width: u32, height: u32) -> Result<RgbaImage> {
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 64000000 {
+            return Err("capture");
+        }
+        if let Some(image) = wgc_area(left, top, width, height) {
+            return Ok(image);
+        }
+        gdi_area(left, top, width, height)
+    }
+    fn wgc_area(left: i32, top: i32, width: u32, height: u32) -> Option<RgbaImage> {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as _,
+                ..Default::default()
+            };
+            let monitor = MonitorFromRect(
+                &RECT {
+                    left,
+                    top,
+                    right: left + width as i32,
+                    bottom: top + height as i32,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            );
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
             }
+            let screen = info.rcMonitor;
+            let full =
+                crate::wgc::capture_monitor(screen.left, screen.top, screen.right, screen.bottom)
+                    .ok()?;
+            let expect_w = (screen.right - screen.left) as u32;
+            let expect_h = (screen.bottom - screen.top) as u32;
+            if full.width() != expect_w || full.height() != expect_h {
+                return None;
+            }
+            let x = (left - screen.left) as u32;
+            let y = (top - screen.top) as u32;
+            crate::wgc::crop(&full, x, y, width, height).ok()
+        }
+    }
+    fn gdi_area(left: i32, top: i32, width: u32, height: u32) -> Result<RgbaImage> {
+        unsafe {
+            let w = width as i32;
+            let h = height as i32;
             let mut bmp = BITMAPINFO::default();
             bmp.bmiHeader = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as _,
@@ -198,12 +256,12 @@ mod win {
             let dest = CreateCompatibleDC(dc);
             let mut data = null_mut();
             let dib = CreateDIBSection(dc, &bmp, DIB_RGB_COLORS, &mut data, null_mut(), 0);
-            let mut image = RgbaImage::new(w as u32, h as u32);
+            let mut image = RgbaImage::new(width, height);
             let mut ok = false;
             if !dest.is_null() && !dib.is_null() && !data.is_null() {
                 let old = SelectObject(dest, dib);
                 if !old.is_null() {
-                    ok = BitBlt(dest, 0, 0, w, h, dc, b.left, b.top, SRCCOPY | CAPTUREBLT) != 0;
+                    ok = BitBlt(dest, 0, 0, w, h, dc, left, top, SRCCOPY | CAPTUREBLT) != 0;
                     GdiFlush();
                     if ok {
                         copy_nonoverlapping(data.cast::<u8>(), image.as_mut_ptr(), image.len());
@@ -225,16 +283,7 @@ mod win {
                 p.swap(0, 2);
                 p[3] = 255;
             }
-            let mut list = Candidates {
-                screen: b,
-                windows: vec![],
-            };
-            EnumWindows(Some(each), std::ptr::addr_of_mut!(list) as LPARAM);
-            Ok(Capture {
-                image,
-                windows: list.windows,
-                origin: (b.left, b.top),
-            })
+            Ok(image)
         }
     }
 }
@@ -468,9 +517,7 @@ pub fn grab(
     #[cfg(windows)]
     {
         let _ = (display, window_id);
-        use std::ptr::{copy_nonoverlapping, null_mut};
         use windows_sys::Win32::{
-            Graphics::Gdi::*,
             UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_WHEEL},
             UI::WindowsAndMessaging::SetCursorPos,
         };
@@ -478,77 +525,19 @@ pub fn grab(
         let y = origin.1 + region.y as i32 + region.h as i32 / 2;
         unsafe {
             SetCursorPos(x, y);
-            mouse_event(
-                MOUSEEVENTF_WHEEL,
-                0,
-                0,
-                if forward { -360 } else { 360 },
-                0,
-            );
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, if forward { -360 } else { 360 }, 0);
         }
         std::thread::sleep(std::time::Duration::from_millis(220));
         if scroll_escaped() {
             return Err("pause");
         }
-        unsafe {
-            let w = region.w as i32;
-            let h = region.h as i32;
-            let mut bmp = BITMAPINFO::default();
-            bmp.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as _,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            };
-            let dc = GetDC(null_mut());
-            if dc.is_null() {
-                return Err("scroll");
-            }
-            let dest = CreateCompatibleDC(dc);
-            let mut data = null_mut();
-            let dib = CreateDIBSection(dc, &bmp, DIB_RGB_COLORS, &mut data, null_mut(), 0);
-            let mut image = image::RgbaImage::new(region.w, region.h);
-            let mut ok = false;
-            if !dest.is_null() && !dib.is_null() && !data.is_null() {
-                let old = SelectObject(dest, dib);
-                if !old.is_null() {
-                    ok = BitBlt(
-                        dest,
-                        0,
-                        0,
-                        w,
-                        h,
-                        dc,
-                        origin.0 + region.x as i32,
-                        origin.1 + region.y as i32,
-                        SRCCOPY | CAPTUREBLT,
-                    ) != 0;
-                    GdiFlush();
-                    if ok {
-                        copy_nonoverlapping(data.cast::<u8>(), image.as_mut_ptr(), image.len());
-                    }
-                    SelectObject(dest, old);
-                }
-            }
-            if !dib.is_null() {
-                DeleteObject(dib);
-            }
-            if !dest.is_null() {
-                DeleteDC(dest);
-            }
-            ReleaseDC(null_mut(), dc);
-            if !ok {
-                return Err("scroll");
-            }
-            for p in image.chunks_exact_mut(4) {
-                p.swap(0, 2);
-                p[3] = 255;
-            }
-            Ok(image)
-        }
+        capture_area(
+            origin.0 + region.x as i32,
+            origin.1 + region.y as i32,
+            region.w,
+            region.h,
+        )
+        .map_err(|_| "scroll")
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {

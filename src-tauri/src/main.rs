@@ -28,6 +28,10 @@ mod text;
 mod translate;
 mod translate_bitmap;
 mod vault;
+#[cfg(windows)]
+mod wgc;
+mod mcp;
+mod update;
 mod xlsx;
 
 use session::{Action, Edit, Region, Result, Session};
@@ -3223,7 +3227,14 @@ fn main() {
             hotkey,
             load_failed,
             permission_status,
-            guide_permission
+            guide_permission,
+            update::update_config,
+            update::update_save,
+            update::update_check,
+            update::update_skip,
+            mcp::mcp_config,
+            mcp::mcp_save,
+            mcp::mcp_rotate
         ])
         .setup(|app| {
             #[cfg(feature = "smoke-test")]
@@ -3348,6 +3359,8 @@ fn main() {
                 WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             home.show()?;
             history::cleanup(app.handle());
+            update::start(app.handle());
+            mcp::start(app.handle());
             if let Ok(dir) = app.path().app_data_dir() {
                 autostart::restore(&dir);
             }

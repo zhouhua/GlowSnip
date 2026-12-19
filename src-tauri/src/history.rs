@@ -388,6 +388,51 @@ fn with<T>(app: &AppHandle, f: impl FnOnce(&mut Library) -> Result<T>) -> Result
     let mut slot = state.library(app)?;
     f(slot.as_mut().ok_or("storage")?)
 }
+#[derive(serde::Serialize)]
+pub struct ShotMeta {
+    id: u64,
+    created: u64,
+    width: u32,
+    height: u32,
+    favorite: bool,
+    title: String,
+    source: String,
+}
+pub fn mcp_shots(app: &AppHandle, query: &str, limit: usize) -> Result<Vec<ShotMeta>> {
+    with(app, |lib| {
+        lib.index_missing()?;
+        let needle = query.trim().to_lowercase();
+        let mut items = Vec::new();
+        for item in &lib.catalog.items {
+            if !needle.is_empty()
+                && !item.title.to_lowercase().contains(&needle)
+                && !item.source.to_lowercase().contains(&needle)
+                && !item.ocr.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            items.push(ShotMeta {
+                id: item.id,
+                created: item.created,
+                width: item.width,
+                height: item.height,
+                favorite: item.favorite,
+                title: item.title.clone(),
+                source: item.source.clone(),
+            });
+            if items.len() >= limit {
+                break;
+            }
+        }
+        Ok(items)
+    })
+}
+pub fn mcp_png(app: &AppHandle, id: u64) -> Result<Vec<u8>> {
+    with(app, |lib| {
+        let doc = lib.load(id, 0)?;
+        session::png(&doc.render(0)?)
+    })
+}
 pub fn keep_favorite(app: &AppHandle, doc: Session) -> Result<()> {
     with(app, |lib| {
         let id = lib.insert_id(&doc, Kind::Import, now())?;
@@ -465,14 +510,22 @@ pub enum Change {
     },
     List,
     Clear,
-    Settings { policy: Policy },
-    Favorite { id: u64, value: bool },
+    Settings {
+        policy: Policy,
+    },
+    Favorite {
+        id: u64,
+        value: bool,
+    },
     Delete {
         id: u64,
         #[serde(default)]
         drop_ai: bool,
     },
-    Rename { id: u64, title: String },
+    Rename {
+        id: u64,
+        title: String,
+    },
 }
 #[tauri::command]
 pub async fn history(window: WebviewWindow, change: Change) -> Result<Catalog> {

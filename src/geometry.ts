@@ -56,6 +56,18 @@ export function zoomLens(
   }
 }
 
+export function edgeSides(
+  r: Region,
+  view: { x: number; y: number; w: number; h: number },
+  pad = 24,
+) {
+  return {
+    n: r.y - pad < view.y,
+    s: r.y + r.h + pad > view.y + view.h,
+    w: r.x - pad < view.x,
+    e: r.x + r.w + pad > view.x + view.w,
+  }
+}
 export function fit(
   { width, height }: Surface,
   w: number,

@@ -3,6 +3,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_BODY: usize = 2_000_000;
 
+pub fn get(url: &str, headers: &[(&str, &str)]) -> Result<String> {
+    let packed = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cancel = AtomicBool::new(false);
+    let bytes = get_bytes(url, &packed, &cancel)?;
+    if bytes.len() > MAX_BODY {
+        return Err("update");
+    }
+    String::from_utf8(bytes).map_err(|_| "update")
+}
+
 pub fn post_stream(
     url: &str,
     headers: &[(&str, &str)],
@@ -281,6 +295,195 @@ fn post_bytes(
         }
         Ok(text)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    use std::ffi::{c_char, c_void, CString};
+    extern "C" {
+        fn gs_http_get(
+            url: *const c_char,
+            headers: *const c_char,
+            cancel: Option<extern "C" fn(*mut c_void) -> i32>,
+            ctx: *mut c_void,
+            out: *mut *mut c_char,
+            out_len: *mut usize,
+        ) -> i32;
+        fn free(ptr: *mut c_char);
+    }
+    extern "C" fn stopped(ctx: *mut c_void) -> i32 {
+        i32::from(unsafe { &*(ctx as *const AtomicBool) }.load(Ordering::SeqCst))
+    }
+    let url = CString::new(url).map_err(|_| "updateUrl")?;
+    let headers = CString::new(headers).map_err(|_| "update")?;
+    let mut raw = std::ptr::null_mut();
+    let mut len = 0usize;
+    let ok = unsafe {
+        gs_http_get(
+            url.as_ptr(),
+            headers.as_ptr(),
+            Some(stopped),
+            (cancel as *const AtomicBool).cast_mut().cast(),
+            &mut raw,
+            &mut len,
+        )
+    };
+    if ok != 0 || raw.is_null() {
+        if !raw.is_null() {
+            unsafe { free(raw) };
+        }
+        return Err("update");
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(raw.cast::<u8>(), len) }.to_vec();
+    unsafe { free(raw) };
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Networking::WinHttp::*;
+    let secure = url.starts_with("https://");
+    let rest = url.split_once("://").ok_or("updateUrl")?.1;
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let hostport = &rest[..host_end];
+    let path = match rest[host_end..].chars().next() {
+        Some('/') => rest[host_end..].to_string(),
+        Some(_) => format!("/{}", &rest[host_end..]),
+        None => "/".to_string(),
+    };
+    let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
+        let (host, tail) = inner.split_once(']').ok_or("updateUrl")?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(if secure { 443 } else { 80 });
+        (host.to_string(), port)
+    } else if let Some((host, port)) = hostport.rsplit_once(':') {
+        (host.to_string(), port.parse().map_err(|_| "updateUrl")?)
+    } else {
+        (hostport.to_string(), if secure { 443 } else { 80 })
+    };
+    let wide = |text: &str| {
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let agent = wide("GlowSnip");
+    let host_w = wide(&host);
+    let path_w = wide(&path);
+    let verb = wide("GET");
+    let mut header_text = String::new();
+    if !headers.is_empty() {
+        header_text.push_str(&headers.replace('\n', "\r\n"));
+        header_text.push_str("\r\n");
+    }
+    let headers_w = wide(&header_text);
+    unsafe {
+        let session = WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            null(),
+            null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("update");
+        }
+        let _ = WinHttpSetTimeouts(session, 15000, 15000, 30000, 30000);
+        let connect = WinHttpConnect(session, host_w.as_ptr(), port, 0);
+        if connect.is_null() {
+            WinHttpCloseHandle(session);
+            return Err("update");
+        }
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let request = WinHttpOpenRequest(
+            connect,
+            verb.as_ptr(),
+            path_w.as_ptr(),
+            null(),
+            null(),
+            null(),
+            flags,
+        );
+        if request.is_null() {
+            WinHttpCloseHandle(connect);
+            WinHttpCloseHandle(session);
+            return Err("update");
+        }
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        let _ = WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            (&policy as *const u32).cast(),
+            4,
+        );
+        let sent = WinHttpSendRequest(
+            request,
+            if header_text.is_empty() {
+                null()
+            } else {
+                headers_w.as_ptr()
+            },
+            if header_text.is_empty() { 0 } else { u32::MAX },
+            null(),
+            0,
+            0,
+            0,
+        ) != 0
+            && WinHttpReceiveResponse(request, null_mut()) != 0;
+        let mut status = 0u32;
+        let mut status_len = 4u32;
+        let mut text = Vec::new();
+        let mut ok = sent
+            && WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&mut status as *mut u32).cast(),
+                &mut status_len,
+                null_mut(),
+            ) != 0
+            && (200..300).contains(&status);
+        while ok {
+            if cancel.load(Ordering::SeqCst) {
+                ok = false;
+                break;
+            }
+            let mut buf = [0u8; 4096];
+            let mut read = 0u32;
+            if WinHttpReadData(
+                request,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read,
+            ) == 0
+            {
+                ok = false;
+                break;
+            }
+            if read == 0 {
+                break;
+            }
+            if text.len() + read as usize > MAX_BODY {
+                ok = false;
+                break;
+            }
+            text.extend_from_slice(&buf[..read as usize]);
+        }
+        WinHttpCloseHandle(request);
+        WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+        if !ok || text.is_empty() {
+            return Err("update");
+        }
+        Ok(text)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn get_bytes(_url: &str, _headers: &str, _cancel: &AtomicBool) -> Result<Vec<u8>> {
+    Err("update")
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

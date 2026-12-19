@@ -46,6 +46,7 @@ import {
 import {
   clamp,
   contains,
+  edgeSides,
   fit,
   full,
   lensView,
@@ -1987,6 +1988,24 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                 />
               )}
             </div>
+            {glow &&
+              (() => {
+                const edges = edgeSides(rect, { x: 0, y: 0, w: width, h: height })
+                return (
+                  (edges.n || edges.s || edges.w || edges.e) && (
+                    <div className="edge-hint" aria-hidden="true">
+                      {edges.n && <i className="edge-n" />}
+                      {edges.s && <i className="edge-s" />}
+                      {edges.w && <i className="edge-w" />}
+                      {edges.e && <i className="edge-e" />}
+                      {edges.n && edges.w && <i className="edge-nw" />}
+                      {edges.n && edges.e && <i className="edge-ne" />}
+                      {edges.s && edges.w && <i className="edge-sw" />}
+                      {edges.s && edges.e && <i className="edge-se" />}
+                    </div>
+                  )
+                )
+              })()}
             {sizeEdit && data.region ? (
               <span
                 className="tag size-edit"

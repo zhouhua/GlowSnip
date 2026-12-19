@@ -126,6 +126,15 @@ export const errorText = (err: unknown) => {
         '选区过大或过小，无法录制。',
         'The selection is too large or too small to record.',
       )
+    case 'update':
+      return t('无法检查新版本。', 'Cannot check for a new version.')
+    case 'updateUrl':
+      return t(
+        '请填写 GitHub 仓库或 https 更新地址。只有本机服务可以使用 http。',
+        'Enter a GitHub repository or an https update address. Plain http is allowed only for a service on this machine.',
+      )
+    case 'mcp':
+      return t('无法启动本地插件接口。', 'Cannot start the local plugin interface.')
     case 'capture':
       return t(
         '屏幕捕获失败，请检查权限和显示器连接。',
