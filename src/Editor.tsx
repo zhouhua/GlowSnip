@@ -145,6 +145,24 @@ type PinEditor = {
   edit: Edit
   finish: (revision?: number) => Promise<void>
 }
+type RecordPrefs = { format: 'mp4' | 'gif'; cursor: boolean; countdown: boolean }
+
+function recordPrefs(): RecordPrefs {
+  const fallback: RecordPrefs = { format: 'mp4', cursor: true, countdown: true }
+  try {
+    const raw = globalThis.localStorage?.getItem('glowsnip.record')
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<RecordPrefs>
+    return {
+      format: parsed.format === 'gif' ? 'gif' : 'mp4',
+      cursor: parsed.cursor !== false,
+      countdown: parsed.countdown !== false,
+    }
+  } catch {
+    return fallback
+  }
+}
+
 export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [meta, setMeta] = useState<Meta>()
   const [data, setData] = useState<Edit>(
@@ -197,7 +215,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     path: string
     confirm: boolean
   } | null>(null)
-  const [recCursor, setRecCursor] = useState(true)
+  const [prefs, setPrefs] = useState(recordPrefs)
   const [recTime, setRecTime] = useState(0)
   const recToken = useRef(0)
   const recBusy = useRef(false)
@@ -262,7 +280,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const beginRecord = () => {
     if (pin || !data.region || rec) return
     setRecTime(0)
-    setRec({ phase: 'count', left: 3, path: '', confirm: false })
+    setRec({ phase: 'count', left: prefs.countdown ? 3 : 0, path: '', confirm: false })
   }
   const startRecord = async () => {
     if (recBusy.current || pin || !data.region) return
@@ -277,7 +295,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       return
     }
     try {
-      const path = await native.recordStart(id, data.revision, recCursor)
+      const path = await native.recordStart(id, data.revision, prefs.cursor, prefs.format)
       if (token !== recToken.current) {
         await native.recordCancel().catch(() => {})
         return
@@ -926,8 +944,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     return () => window.clearInterval(timer)
   }, [rec?.phase])
   useEffect(() => {
-    if (rec?.phase === 'run' && recTime >= 600) void stopRecord()
-  }, [rec?.phase, recTime])
+    try {
+      globalThis.localStorage?.setItem('glowsnip.record', JSON.stringify(prefs))
+    } catch {
+      /* The recording choice stays in memory when storage is blocked. */
+    }
+  }, [prefs])
+  useEffect(() => {
+    const limit = prefs.format === 'gif' ? 60 : 600
+    if (rec?.phase === 'run' && recTime >= limit) void stopRecord()
+  }, [rec?.phase, recTime, prefs.format])
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
@@ -1574,13 +1600,37 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       {rec?.phase === 'count' && (
         <div className="record-count">
           <strong>{rec.left}</strong>
+          <div>
+            <button
+              type="button"
+              aria-pressed={prefs.format === 'mp4'}
+              onClick={() => setPrefs({ ...prefs, format: 'mp4' })}
+            >
+              MP4
+            </button>
+            <button
+              type="button"
+              aria-pressed={prefs.format === 'gif'}
+              onClick={() => setPrefs({ ...prefs, format: 'gif' })}
+            >
+              GIF
+            </button>
+          </div>
           <label>
             <input
               type="checkbox"
-              checked={recCursor}
-              onChange={(e) => setRecCursor(e.target.checked)}
+              checked={prefs.cursor}
+              onChange={(e) => setPrefs({ ...prefs, cursor: e.target.checked })}
             />
             {t('显示指针', 'Show pointer')}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={prefs.countdown}
+              onChange={(e) => setPrefs({ ...prefs, countdown: e.target.checked })}
+            />
+            {t('倒计时 3 秒', '3 second countdown')}
           </label>
           <div>
             <button type="button" onClick={() => void startRecord()}>
@@ -1599,6 +1649,18 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             <button type="button" onClick={() => void native.recordShow(rec.path).catch((e) => setError(errorText(e)))}>
               {t('打开文件', 'Open file')}
             </button>
+            <button type="button" onClick={() => void native.recordFolder(rec.path).catch((e) => setError(errorText(e)))}>
+              {t('打开目录', 'Open folder')}
+            </button>
+            {rec.confirm ? (
+              <button type="button" onClick={() => void native.recordDelete(rec.path).then(() => setRec(null)).catch((e) => setError(errorText(e)))}>
+                {t('确认删除', 'Confirm delete')}
+              </button>
+            ) : (
+              <button type="button" onClick={() => setRec({ ...rec, confirm: true })}>
+                {t('删除', 'Delete')}
+              </button>
+            )}
             <button type="button" onClick={() => setRec(null)}>
               {t('关闭', 'Close')}
             </button>

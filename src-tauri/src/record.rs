@@ -1,6 +1,8 @@
 use crate::session::{Region, Result};
 
 pub const FPS: u32 = 30;
+pub const GIF_FPS: u32 = 15;
+pub const GIF_MAX_MS: u64 = 60 * 1000;
 const MAX_EDGE: u32 = 3840;
 const MAX_PIXELS: u64 = 8_294_400;
 pub const MAX_MS: u64 = 10 * 60 * 1000;

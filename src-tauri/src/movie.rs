@@ -7,13 +7,81 @@ pub struct Movie {
     done: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Mp4,
+    Gif,
+}
+
 enum MovieRaw {
+    Gif(GifMovie),
     #[cfg(target_os = "macos")]
     Mac(*mut std::ffi::c_void),
     #[cfg(windows)]
     Win(WinMovie),
     #[cfg(not(any(target_os = "macos", windows)))]
     None,
+}
+
+struct GifMovie {
+    encoder: Option<image::codecs::gif::GifEncoder<std::io::BufWriter<std::fs::File>>>,
+    width: u32,
+    height: u32,
+    frames: u32,
+    last_ms: u64,
+}
+
+impl GifMovie {
+    fn empty() -> Self {
+        Self {
+            encoder: None,
+            width: 0,
+            height: 0,
+            frames: 0,
+            last_ms: 0,
+        }
+    }
+
+    fn open(path: &Path, width: u32, height: u32) -> Result<Self> {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let file = std::fs::File::create(path).map_err(|_| "record")?;
+        let mut encoder = GifEncoder::new_with_speed(std::io::BufWriter::new(file), 10);
+        encoder.set_repeat(Repeat::Infinite).map_err(|_| "record")?;
+        Ok(Self {
+            encoder: Some(encoder),
+            width,
+            height,
+            frames: 0,
+            last_ms: 0,
+        })
+    }
+
+    fn push(&mut self, rgba: &[u8], pts_ms: u64) -> Result<bool> {
+        let slot = 1000 / u64::from(crate::record::GIF_FPS);
+        if self.frames > 0 && pts_ms.saturating_sub(self.last_ms) < slot {
+            return Ok(true);
+        }
+        let image =
+            image::RgbaImage::from_raw(self.width, self.height, rgba.to_vec()).ok_or("record")?;
+        let delay = image::Delay::from_numer_denom_ms(u32::try_from(slot).unwrap_or(66), 1);
+        let frame = image::Frame::from_parts(image, 0, 0, delay);
+        self.encoder
+            .as_mut()
+            .ok_or("record")?
+            .encode_frame(frame)
+            .map_err(|_| "record")?;
+        self.frames += 1;
+        self.last_ms = pts_ms;
+        Ok(true)
+    }
+
+    fn finish(mut self) -> Result<()> {
+        if self.frames == 0 {
+            return Err("record");
+        }
+        self.encoder.take();
+        Ok(())
+    }
 }
 
 pub struct Live {
@@ -32,7 +100,14 @@ enum LiveRaw {
 }
 
 impl Movie {
-    pub fn create(path: &Path, width: u32, height: u32) -> Result<Self> {
+    pub fn create(path: &Path, width: u32, height: u32, kind: Kind) -> Result<Self> {
+        if kind == Kind::Gif {
+            return Ok(Self {
+                path: path.to_path_buf(),
+                raw: MovieRaw::Gif(GifMovie::open(path, width, height)?),
+                done: false,
+            });
+        }
         #[cfg(target_os = "macos")]
         {
             let text =
@@ -64,44 +139,36 @@ impl Movie {
 
     /// False means the encoder is busy and the same frame should be retried.
     pub fn push(&mut self, rgba: &[u8], pts_ms: u64) -> Result<bool> {
-        #[cfg(target_os = "macos")]
-        {
-            let MovieRaw::Mac(raw) = self.raw;
-            Ok(unsafe { gs_movie_frame(raw, rgba.as_ptr(), pts_ms as i64) })
-        }
-        #[cfg(windows)]
-        {
-            let MovieRaw::Win(movie) = &mut self.raw;
-            movie.push(rgba, pts_ms)
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let _ = (rgba, pts_ms);
-            Err("record")
+        match &mut self.raw {
+            MovieRaw::Gif(film) => film.push(rgba, pts_ms),
+            #[cfg(target_os = "macos")]
+            MovieRaw::Mac(raw) => Ok(unsafe { gs_movie_frame(*raw, rgba.as_ptr(), pts_ms as i64) }),
+            #[cfg(windows)]
+            MovieRaw::Win(movie) => movie.push(rgba, pts_ms),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            MovieRaw::None => {
+                let _ = (rgba, pts_ms);
+                Err("record")
+            }
         }
     }
 
     pub fn finish(mut self) -> Result<()> {
         self.done = true;
-        #[cfg(target_os = "macos")]
-        {
-            let MovieRaw::Mac(raw) = self.raw;
-            self.raw = MovieRaw::Mac(std::ptr::null_mut());
-            if unsafe { gs_movie_finish(raw) } {
-                Ok(())
-            } else {
-                Err("record")
+        match std::mem::replace(&mut self.raw, MovieRaw::Gif(GifMovie::empty())) {
+            MovieRaw::Gif(film) => film.finish(),
+            #[cfg(target_os = "macos")]
+            MovieRaw::Mac(raw) => {
+                if unsafe { gs_movie_finish(raw) } {
+                    Ok(())
+                } else {
+                    Err("record")
+                }
             }
-        }
-        #[cfg(windows)]
-        {
-            let MovieRaw::Win(movie) =
-                std::mem::replace(&mut self.raw, MovieRaw::Win(WinMovie::empty()));
-            movie.finish()
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            Err("record")
+            #[cfg(windows)]
+            MovieRaw::Win(movie) => movie.finish(),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            MovieRaw::None => Err("record"),
         }
     }
 }
@@ -111,18 +178,20 @@ impl Drop for Movie {
         if self.done {
             return;
         }
-        #[cfg(target_os = "macos")]
-        {
-            let MovieRaw::Mac(raw) = self.raw;
-            if !raw.is_null() {
-                unsafe { gs_movie_finish(raw) };
+        match std::mem::replace(&mut self.raw, MovieRaw::Gif(GifMovie::empty())) {
+            MovieRaw::Gif(_) => {}
+            #[cfg(target_os = "macos")]
+            MovieRaw::Mac(raw) => {
+                if !raw.is_null() {
+                    unsafe { gs_movie_finish(raw) };
+                }
             }
-        }
-        #[cfg(windows)]
-        {
-            let MovieRaw::Win(movie) =
-                std::mem::replace(&mut self.raw, MovieRaw::Win(WinMovie::empty()));
-            let _ = movie.finish();
+            #[cfg(windows)]
+            MovieRaw::Win(movie) => {
+                let _ = movie.finish();
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            MovieRaw::None => {}
         }
         let _ = std::fs::remove_file(&self.path);
     }
@@ -294,15 +363,6 @@ struct WinMovie {
 
 #[cfg(windows)]
 impl WinMovie {
-    fn empty() -> Self {
-        Self {
-            writer: None,
-            stream: 0,
-            width: 0,
-            height: 0,
-        }
-    }
-
     fn create(path: &Path, width: u32, height: u32) -> Result<Self> {
         use windows::core::HSTRING;
         use windows::Win32::Media::MediaFoundation::*;
@@ -549,7 +609,7 @@ mod tests {
     fn encoder_writes_an_mp4_without_a_screen() {
         let path = std::env::temp_dir().join(format!("glowsnip-movie-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut movie = Movie::create(&path, 16, 16).unwrap();
+        let mut movie = Movie::create(&path, 16, 16, Kind::Mp4).unwrap();
         let red = [220u8, 30, 40, 255].repeat(16 * 16);
         let blue = [30u8, 50, 210, 255].repeat(16 * 16);
         assert!(movie.push(&red, 0).unwrap());
@@ -558,6 +618,27 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.len() > 32, "encoded file is too small");
         assert!(bytes.windows(4).any(|mark| mark == b"ftyp"));
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gif_tests {
+    use super::*;
+
+    #[test]
+    fn gif_writes_frames_without_a_screen() {
+        let path = std::env::temp_dir().join(format!("glowsnip-movie-{}.gif", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut movie = Movie::create(&path, 16, 16, Kind::Gif).unwrap();
+        let red = [220u8, 30, 40, 255].repeat(16 * 16);
+        let blue = [30u8, 50, 210, 255].repeat(16 * 16);
+        assert!(movie.push(&red, 0).unwrap());
+        assert!(movie.push(&red, 20).unwrap());
+        assert!(movie.push(&blue, 80).unwrap());
+        movie.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"GIF8"));
         std::fs::remove_file(&path).unwrap();
     }
 }

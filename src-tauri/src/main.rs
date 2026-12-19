@@ -705,8 +705,7 @@ fn scroll_finish(window: WebviewWindow, id: u64, state: State<Desktop>) -> Resul
     Ok(edit)
 }
 
-#[tauri::command]
-fn record_file(app: &AppHandle) -> Result<std::path::PathBuf> {
+fn record_file(app: &AppHandle, extension: &str) -> Result<std::path::PathBuf> {
     let dir = output::remembered(app)
         .or_else(|| {
             let dir = app.path().app_data_dir().ok()?.join("recordings");
@@ -717,7 +716,7 @@ fn record_file(app: &AppHandle) -> Result<std::path::PathBuf> {
     Ok(output::unused_file(
         &dir,
         &format!("GlowSnip-{}", output::local_stamp()),
-        "mp4",
+        extension,
     ))
 }
 
@@ -752,7 +751,7 @@ fn record_worker(
         }
     };
     let _ = opened.send(Ok(()));
-    let mut film = match movie::Movie::create(&spec.path, spec.region.w, spec.region.h) {
+    let mut film = match movie::Movie::create(&spec.path, spec.region.w, spec.region.h, spec.kind) {
         Ok(film) => film,
         Err(err) => return fail(&ready, &mut announced, err),
     };
@@ -792,7 +791,12 @@ fn record_worker(
         if matches!(message, Ok(RecCmd::Resume)) {
             clock.resume(now);
         }
-        if stop || (clock.elapsed() >= record::MAX_MS && frames > 0) {
+        let limit = if spec.kind == movie::Kind::Gif {
+            record::GIF_MAX_MS
+        } else {
+            record::MAX_MS
+        };
+        if stop || (clock.elapsed() >= limit && frames > 0) {
             let saved = frames > 0 && film.finish().is_ok();
             if !announced {
                 let _ = ready.send(if saved { Ok(()) } else { Err("record") });
@@ -853,6 +857,7 @@ struct RecSpec {
     origin: (i32, i32),
     window: u32,
     cursor: bool,
+    kind: movie::Kind,
 }
 
 #[tauri::command]
@@ -861,6 +866,7 @@ fn record_start(
     id: u64,
     revision: u64,
     cursor: bool,
+    format: String,
     state: State<Desktop>,
 ) -> Result<String> {
     if cfg!(feature = "smoke-test") {
@@ -892,7 +898,19 @@ fn record_start(
     );
     #[cfg(not(any(target_os = "macos", windows)))]
     let (display, origin, window_id) = (0, 0, 0);
-    let path = record_file(window.app_handle())?;
+    let kind = match format.as_str() {
+        "mp4" => movie::Kind::Mp4,
+        "gif" => movie::Kind::Gif,
+        _ => return Err("record"),
+    };
+    let path = record_file(
+        window.app_handle(),
+        if kind == movie::Kind::Gif {
+            "gif"
+        } else {
+            "mp4"
+        },
+    )?;
     let spec = RecSpec {
         path: path.clone(),
         region,
@@ -901,6 +919,7 @@ fn record_start(
         origin,
         window: window_id,
         cursor,
+        kind,
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let (opened_tx, opened_rx) = std::sync::mpsc::channel();
@@ -1018,14 +1037,22 @@ fn record_cancel(window: WebviewWindow, state: State<Desktop>) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-fn record_show(path: String, state: State<Desktop>) -> Result<()> {
+fn saved_recording(path: &str, state: &Desktop) -> Result<std::path::PathBuf> {
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
     let saved = state.last_record.lock().map_err(|_| "record")?.clone();
-    let file = std::path::PathBuf::from(&path);
-    if saved.as_ref() != Some(&file) || !file.is_file() {
+    let file = std::path::PathBuf::from(path);
+    if saved.as_ref() != Some(&file) {
+        return Err("record");
+    }
+    Ok(file)
+}
+
+#[tauri::command]
+fn record_show(path: String, state: State<Desktop>) -> Result<()> {
+    let file = saved_recording(&path, &state)?;
+    if !file.is_file() {
         return Err("record");
     }
     #[cfg(target_os = "macos")]
@@ -1039,6 +1066,33 @@ fn record_show(path: String, state: State<Desktop>) -> Result<()> {
     } else {
         Err("record")
     }
+}
+
+#[tauri::command]
+fn record_folder(path: String, state: State<Desktop>) -> Result<()> {
+    let file = saved_recording(&path, &state)?;
+    let dir = file.parent().filter(|dir| dir.is_dir()).ok_or("record")?;
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("open").arg(dir).status();
+    #[cfg(windows)]
+    let opened = std::process::Command::new("explorer").arg(dir).status();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let opened: std::io::Result<std::process::ExitStatus> = Err(std::io::Error::other("record"));
+    if opened.map(|status| status.success()).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("record")
+    }
+}
+
+#[tauri::command]
+fn record_delete(path: String, state: State<Desktop>) -> Result<()> {
+    let file = saved_recording(&path, &state)?;
+    if file.is_file() {
+        std::fs::remove_file(&file).map_err(|_| "record")?;
+    }
+    *state.last_record.lock().map_err(|_| "record")? = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1210,6 +1264,8 @@ fn main() {
             record_stop,
             record_cancel,
             record_show,
+            record_folder,
+            record_delete,
             output_size,
             hotkey,
             load_failed,
