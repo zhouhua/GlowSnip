@@ -757,6 +757,21 @@ dialog .primary {
     0 0
   );
 }
+.glow-ring {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+}
+.sksl .glow-ring {
+  display: block;
+}
+.sksl .light {
+  animation: none;
+}
+.sksl .light:before,
+.sksl .light:after {
+  display: none;
+}
 .light:before,
 .light:after {
   position: absolute;

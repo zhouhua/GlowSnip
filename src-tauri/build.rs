@@ -70,6 +70,7 @@ fn main() {
             "ServiceManagement",
             "AudioToolbox",
             "CoreAudio",
+            "Metal",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

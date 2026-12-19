@@ -1,6 +1,6 @@
 [package]
 name = "glowsnip"
-version = "0.21.0"
+version = "0.22.0"
 edition = "2021"
 build = "build.rs"
 
@@ -23,10 +23,14 @@ drag = "2.2.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-permission-guide = { path = "../packages/permission-guide" }
+skia-safe = { version = "=0.159.0", features = ["ganesh", "metal"] }
+objc2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_Networking_WinHttp", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell"] }
 windows = { version = "0.61", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+skia-safe = { version = "=0.159.0", features = ["d3d"] }
+windows-d3d = { package = "windows", version = "0.101.0", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Foundation"] }
 
 [profile.dev]
 debug = 0

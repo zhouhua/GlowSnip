@@ -266,6 +266,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const styleFor = (kind: Tool) => styles[kind] ?? defaultStyle(kind)
   const activeStyle = mode ? styleFor(mode) : undefined
   const [glow, setGlow] = useState(true)
+  const [skslGlow, setSkslGlow] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [sheet, setSheet] = useState(false)
@@ -339,6 +340,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     return () => clearTimeout(timer)
   }, [notice])
   const canvas = useRef<HTMLCanvasElement>(null)
+  const glowCanvas = useRef<HTMLCanvasElement>(null)
   const source = useRef<ImageData | null>(null)
   const locked = useRef(false)
   const [width, height] = size
@@ -565,6 +567,63 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       stop?.()
     }
   }, [id, pin, data.region])
+  const quietGlow = !!(mode || (!data.region && !drag))
+  useEffect(() => {
+    if (pin || !glow || !rect || !native.available) {
+      setSkslGlow(false)
+      return
+    }
+    let dead = false
+    let frame = 0
+    let busy = false
+    const started = performance.now()
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const pad = 24
+    const paint = async (now: number) => {
+      if (dead || busy) return
+      busy = true
+      try {
+        const raw = await native.glowOverlay(
+          id,
+          rect.w,
+          rect.h,
+          pad,
+          reduced ? 0 : ((now - started) / 1000) % 6,
+        )
+        if (dead) return
+        const view = new DataView(raw)
+        const width = view.getUint32(0, true)
+        const height = view.getUint32(4, true)
+        const pixels = new Uint8ClampedArray(raw, 8)
+        const el = glowCanvas.current
+        if (!el || pixels.length !== width * height * 4) return
+        el.width = width
+        el.height = height
+        el.getContext('2d')!.putImageData(new ImageData(pixels, width, height), 0, 0)
+        setSkslGlow(true)
+      } catch {
+        if (!dead) setSkslGlow(false)
+      } finally {
+        busy = false
+      }
+    }
+    const tick = (now: number) => {
+      if (dead) return
+      void paint(now)
+      if (!reduced) frame = requestAnimationFrame(tick)
+    }
+    const stop = () => {
+      dead = true
+      cancelAnimationFrame(frame)
+    }
+    ;(window as Window & { __glowsnipStopGlow?: () => void }).__glowsnipStopGlow = stop
+    frame = requestAnimationFrame(tick)
+    return () => {
+      stop()
+      const host = window as Window & { __glowsnipStopGlow?: () => void }
+      if (host.__glowsnipStopGlow === stop) delete host.__glowsnipStopGlow
+    }
+  }, [id, pin, glow, rect?.w, rect?.h, quietGlow])
 
   const pendingMask = isMask(drag?.mark?.tool) ? drag?.mark : undefined
   const pendingIndex = pendingMask ? drag?.editing?.index : undefined
@@ -1914,11 +1973,20 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             className={
               'spot ' +
               (glow ? 'glow' : 'plain') +
-              (mode || (!data.region && !drag) ? ' quiet' : '')
+              (quietGlow ? ' quiet' : '') +
+              (glow && skslGlow ? ' sksl' : '')
             }
             style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
           >
-            <div className="light" />
+            <div className="light">
+              {glow && (
+                <canvas
+                  ref={glowCanvas}
+                  className="glow-ring"
+                  style={{ left: -24, top: -24, width: rect.w + 48, height: rect.h + 48 }}
+                />
+              )}
+            </div>
             {sizeEdit && data.region ? (
               <span
                 className="tag size-edit"

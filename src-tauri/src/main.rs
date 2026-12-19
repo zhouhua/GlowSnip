@@ -9,6 +9,7 @@ mod color;
 mod dragout;
 mod history;
 mod http;
+mod glow;
 mod layout;
 mod movie;
 mod ocr;
@@ -368,6 +369,22 @@ fn metadata(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<Met
 async fn pixels(window: WebviewWindow, id: u64, state: State<'_, Desktop>) -> Result<Response> {
     state.access(window.label(), id, |a| {
         Ok(Response::new(a.data.image.as_raw().clone()))
+    })
+}
+#[tauri::command]
+async fn glow_overlay(
+    window: WebviewWindow,
+    id: u64,
+    width: f32,
+    height: f32,
+    pad: f32,
+    time: f32,
+    state: State<'_, Desktop>,
+) -> Result<Response> {
+    state.access(window.label(), id, |_| {
+        let (w, h, x, y, hole_w, hole_h) = glow::layout(width, height, pad)?;
+        let (overlay, pixels) = glow::render(w, h, x, y, hole_w, hole_h, time)?;
+        Ok(Response::new(glow::pack(overlay, pixels)))
     })
 }
 #[tauri::command]
@@ -3139,6 +3156,7 @@ fn main() {
             screens::activate_screen,
             metadata,
             pixels,
+            glow_overlay,
             reveal,
             edit,
             cancel,

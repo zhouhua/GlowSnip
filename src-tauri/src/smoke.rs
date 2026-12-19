@@ -8,7 +8,9 @@ pub static DIALOG_DISMISSED: std::sync::atomic::AtomicBool =
 // Stop pending display links before immediately recycling multiple WebViews.
 pub fn drain(window: &WebviewWindow) {
     if cfg!(target_os = "macos") {
-        let _ = window.eval("document.getAnimations().forEach(animation => animation.cancel())");
+        let _ = window.eval(
+            "document.getAnimations().forEach(animation => animation.cancel()); window.__glowsnipStopGlow?.()",
+        );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }

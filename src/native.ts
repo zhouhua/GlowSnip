@@ -221,6 +221,8 @@ export const native = {
   loadFailed: (id: number) => invoke<void>('load_failed', { id }),
   meta: (id: number) => invoke<Meta>('metadata', { id }),
   pixels: (id: number) => invoke<ArrayBuffer>('pixels', { id }),
+  glowOverlay: (id: number, width: number, height: number, pad: number, time: number) =>
+    invoke<ArrayBuffer>('glow_overlay', { id, width, height, pad, time }),
   activateScreen: (id: number, claim: boolean) => invoke<void>('activate_screen', { id, claim }),
   reveal: (id: number) => invoke<void>('reveal', { id }),
   edit: (id: number, revision: number, action: Action) =>
