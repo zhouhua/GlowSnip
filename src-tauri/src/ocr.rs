@@ -3,12 +3,23 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
     pub x: u32,
     pub y: u32,
     pub w: u32,
     pub h: u32,
+    #[serde(default)]
+    pub words: Vec<Word>,
 }
 
 fn opaque(image: &RgbaImage) -> Vec<u8> {
@@ -118,12 +129,28 @@ fn recognize_windows(image: &RgbaImage) -> Result<Vec<Line>> {
         if left == f32::MAX {
             continue;
         }
+        let mut words = Vec::new();
+        for word in line.Words().map_err(|_| "ocr")? {
+            let text = word.Text().map_err(|_| "ocr")?.to_string();
+            if text.is_empty() {
+                continue;
+            }
+            let rect = word.BoundingRect().map_err(|_| "ocr")?;
+            words.push(Word {
+                text,
+                x: rect.X.max(0.) as u32,
+                y: rect.Y.max(0.) as u32,
+                w: rect.Width.max(1.) as u32,
+                h: rect.Height.max(1.) as u32,
+            });
+        }
         lines.push(Line {
             text,
             x: left.max(0.) as u32,
             y: top.max(0.) as u32,
             w: (right - left).max(1.) as u32,
             h: (bottom - top).max(1.) as u32,
+            words,
         });
         if lines.len() == 200 {
             break;
@@ -144,10 +171,20 @@ mod tests {
             y: 6,
             w: 40,
             h: 12,
+            words: vec![Word {
+                text: "Glow".into(),
+                x: 4,
+                y: 6,
+                w: 22,
+                h: 12,
+            }],
         }];
         let parsed: Vec<Line> =
             serde_json::from_str(&serde_json::to_string(&lines).unwrap()).unwrap();
         assert_eq!(parsed, lines);
+        let old: Vec<Line> =
+            serde_json::from_str(r#"[{"text":"Glow 12","x":4,"y":6,"w":40,"h":12}]"#).unwrap();
+        assert!(old[0].words.is_empty());
     }
 
     #[test]

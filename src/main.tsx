@@ -34,8 +34,12 @@ function Home() {
     record: localStorage.recordShortcut || '',
     ocr: localStorage.ocrShortcut || '',
     translate: localStorage.translateShortcut || '',
+    picker: localStorage.pickerShortcut || '',
+    delay: localStorage.delayShortcut || '',
   })
-  const [editKind, setEditKind] = useState<'capture' | 'record' | 'ocr' | 'translate'>('capture')
+  const [editKind, setEditKind] = useState<
+    'capture' | 'record' | 'ocr' | 'translate' | 'picker' | 'delay'
+  >('capture')
   const [registered, setRegistered] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<unknown>(null)
@@ -96,7 +100,7 @@ function Home() {
       .then(() => register(key))
       .then(() =>
         Promise.all(
-          (['record', 'ocr', 'translate'] as const).map((kind) =>
+          (['record', 'ocr', 'translate', 'picker', 'delay'] as const).map((kind) =>
             extras[kind] ? native.extraHotkey(kind, extras[kind]).catch(() => {}) : Promise.resolve(),
           ),
         ),
@@ -111,14 +115,19 @@ function Home() {
       setFailure((previous: unknown) => (previous === 'permission' ? null : previous))
     }
   }, [permission.status, permission.opening])
-  function openRecorder(kind: 'capture' | 'record' | 'ocr' | 'translate' = 'capture') {
+  function openRecorder(
+    kind: 'capture' | 'record' | 'ocr' | 'translate' | 'picker' | 'delay' = 'capture',
+  ) {
     setEditKind(kind)
     setPending(kind === 'capture' ? key : extras[kind])
     setKeyError('')
     setChanging(true)
     dialog.current?.showModal()
   }
-  async function saveExtra(kind: 'record' | 'ocr' | 'translate', value: string) {
+  async function saveExtra(
+    kind: 'record' | 'ocr' | 'translate' | 'picker' | 'delay',
+    value: string,
+  ) {
     setBinding(true)
     setKeyError('')
     try {
@@ -227,6 +236,8 @@ function Home() {
               ['record', t('录屏快捷键', 'Record shortcut')],
               ['ocr', t('识别快捷键', 'Recognize shortcut')],
               ['translate', t('翻译快捷键', 'Translate shortcut')],
+              ['picker', t('取色快捷键', 'Color picker shortcut')],
+              ['delay', t('延时快捷键', 'Delayed capture shortcut')],
             ] as const
           ).map(([kind, label]) => (
             <div className="pref" key={kind}>
@@ -298,7 +309,11 @@ function Home() {
                 ? t('录屏快捷键', 'Record shortcut')
                 : editKind === 'ocr'
                   ? t('识别快捷键', 'Recognize shortcut')
-                  : t('翻译快捷键', 'Translate shortcut')}
+                  : editKind === 'translate'
+                    ? t('翻译快捷键', 'Translate shortcut')
+                    : editKind === 'picker'
+                      ? t('取色快捷键', 'Color picker shortcut')
+                      : t('延时快捷键', 'Delayed capture shortcut')}
           </h2>
           <button
             disabled={binding}

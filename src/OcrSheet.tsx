@@ -8,15 +8,29 @@ type Code = { kind: string; text: string }
 type Props = {
   text: string
   line: number | null
+  word?: string | null
   busy: boolean
   lines?: OcrLine[]
   codes?: Code[]
   change: (text: string) => void
   copy: (text: string) => void
   saveTable?: (rows: string[][]) => void
+  saveText?: (text: string, markdown: boolean) => void
   close: () => void
 }
-export function OcrSheet({ text, line, busy, lines, codes, change, copy, saveTable, close }: Props) {
+export function OcrSheet({
+  text,
+  line,
+  word,
+  busy,
+  lines,
+  codes,
+  change,
+  copy,
+  saveTable,
+  saveText,
+  close,
+}: Props) {
   const table = lines ? tableGrid(lines) : null
   const area = useRef<HTMLTextAreaElement>(null)
   const textRef = useRef(text)
@@ -27,10 +41,12 @@ export function OcrSheet({ text, line, busy, lines, codes, change, copy, saveTab
     if (line == null || !node) return
     const parts = textRef.current.split('\n')
     const start = parts.slice(0, line).reduce((n, part) => n + part.length + 1, 0)
-    const end = start + (parts[line]?.length ?? 0)
+    const lineText = parts[line] ?? ''
+    const offset = word ? Math.max(0, lineText.indexOf(word)) : 0
+    const end = word ? start + offset + word.length : start + lineText.length
     node.focus()
-    node.setSelectionRange(start, end)
-  }, [line])
+    node.setSelectionRange(start + offset, end)
+  }, [line, word])
   return (
     <section
       className="ocr-sheet"
@@ -99,6 +115,22 @@ export function OcrSheet({ text, line, busy, lines, codes, change, copy, saveTab
         )}
         {table && saveTable && (
           <button onClick={() => saveTable(table)}>{t('保存 Excel', 'Save Excel')}</button>
+        )}
+        {saveText && (
+          <button
+            disabled={!text.trim()}
+            onClick={() => saveText(text, false)}
+          >
+            {t('导出文字', 'Export text')}
+          </button>
+        )}
+        {saveText && (
+          <button
+            disabled={!text.trim() && !(lines && lines.length)}
+            onClick={() => saveText(lines?.length ? toMarkdown(lines) : text, true)}
+          >
+            {t('导出 Markdown', 'Export Markdown')}
+          </button>
         )}
         <button className="primary" disabled={!text.trim()} onClick={() => copy(text)}>
           {t('复制文字', 'Copy text')}

@@ -152,6 +152,32 @@ fn glyph(ch: char) -> [u8; 7] {
     }
 }
 
+pub fn inset(image: &mut image::RgbaImage, cx: i32, cy: i32, zoom: f64) {
+    let zoom = if zoom > 1.0 { zoom } else { 2.0 };
+    let (width, height) = image.dimensions();
+    let side = (width.min(height) / 4).clamp(48, 180);
+    if width < side + 16 || height < side + 16 {
+        return;
+    }
+    let crop = ((f64::from(side) / zoom).round() as u32).clamp(8, side);
+    let src_x = (cx - crop as i32 / 2).clamp(0, width as i32 - crop as i32) as u32;
+    let src_y = (cy - crop as i32 / 2).clamp(0, height as i32 - crop as i32) as u32;
+    let patch = image::imageops::crop_imm(image, src_x, src_y, crop, crop).to_image();
+    let scaled = image::imageops::resize(&patch, side, side, image::imageops::FilterType::Triangle);
+    let dest_x = width - side - 8;
+    let dest_y = 8;
+    for y in 0..side {
+        for x in 0..side {
+            let dx = x as i32 - side as i32 / 2;
+            let dy = y as i32 - side as i32 / 2;
+            if dx * dx + dy * dy > (side as i32 / 2) * (side as i32 / 2) {
+                continue;
+            }
+            image.put_pixel(dest_x + x, dest_y + y, *scaled.get_pixel(x, y));
+        }
+    }
+}
+
 pub fn stamp(image: &mut image::RgbaImage, text: &str) {
     let label: String = text
         .chars()
@@ -652,5 +678,9 @@ mod tests {
         assert_ne!(trail_image.get_pixel(20, 20).0, [10, 10, 10, 255]);
         stamp(&mut trail_image, "Cmd+Shift+A");
         assert_ne!(trail_image.get_pixel(10, 60).0, [10, 10, 10, 255]);
+        let mut inset_image =
+            image::RgbaImage::from_fn(120, 120, |x, y| image::Rgba([x as u8, y as u8, 40, 255]));
+        inset(&mut inset_image, 20, 20, 2.0);
+        assert_ne!(inset_image.get_pixel(90, 30).0, [90, 30, 40, 255]);
     }
 }

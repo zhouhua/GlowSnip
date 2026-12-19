@@ -426,6 +426,12 @@ dialog::backdrop {
   color: var(--ink);
   box-shadow: var(--lift);
 }
+.record-preview {
+  max-width: min(420px, 70vw);
+  max-height: 240px;
+  border-radius: 10px;
+  background: #111;
+}
 .record-count strong {
   font-size: 48px;
   font-variant-numeric: tabular-nums;

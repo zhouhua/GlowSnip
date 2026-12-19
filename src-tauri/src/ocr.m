@@ -42,12 +42,39 @@ char *gs_recognize(const uint8_t *pixels, uint32_t width, uint32_t height) {
         if (y < 0) y = 0;
         if (w < 1) w = 1;
         if (h < 1) h = 1;
+        NSMutableArray *words = [NSMutableArray array];
+        [best.string enumerateSubstringsInRange:NSMakeRange(0, best.string.length)
+                                        options:NSStringEnumerationByWords | NSStringEnumerationLocalized
+                                     usingBlock:^(NSString *substring, NSRange range, NSRange __unused enclosing,
+                                                  BOOL *stop) {
+                                       if (!substring.length) return;
+                                       NSError *boxError = nil;
+                                       CGRect wordBox = [best boundingBoxForRange:range error:&boxError].boundingBox;
+                                       if (boxError) return;
+                                       int wx = (int)floor(wordBox.origin.x * width);
+                                       int wy = (int)floor((1.0 - wordBox.origin.y - wordBox.size.height) * height);
+                                       int ww = (int)ceil(wordBox.size.width * width);
+                                       int wh = (int)ceil(wordBox.size.height * height);
+                                       if (wx < 0) wx = 0;
+                                       if (wy < 0) wy = 0;
+                                       if (ww < 1) ww = 1;
+                                       if (wh < 1) wh = 1;
+                                       [words addObject:@{
+                                           @"text" : substring,
+                                           @"x" : @(wx),
+                                           @"y" : @(wy),
+                                           @"w" : @(ww),
+                                           @"h" : @(wh),
+                                       }];
+                                       if (words.count >= 80) *stop = YES;
+                                     }];
         [lines addObject:@{
             @"text" : best.string,
             @"x" : @(x),
             @"y" : @(y),
             @"w" : @(w),
             @"h" : @(h),
+            @"words" : words,
         }];
         if (lines.count >= 200) break;
     }

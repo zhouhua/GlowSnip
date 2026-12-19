@@ -246,6 +246,11 @@ export function PinSmart({ id, revision, mode, close }: Props) {
               if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
             })
           }
+          saveText={(text, markdown) =>
+            void native.saveText(text, markdown).catch((e) => {
+              if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+            })
+          }
           close={close}
         />
       )}

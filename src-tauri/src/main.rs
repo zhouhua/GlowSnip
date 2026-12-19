@@ -579,6 +579,31 @@ async fn save_table(window: WebviewWindow, rows: Vec<Vec<String>>) -> Result<()>
         .ok_or("dismissed")?;
     std::fs::write(dest.path(), bytes).map_err(|_| "save")
 }
+#[tauri::command]
+async fn save_text(window: WebviewWindow, text: String, markdown: bool) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let label = window.label();
+    if label != "main" && !label.starts_with("capture-") && !label.starts_with("pin-") {
+        return Err("denied");
+    }
+    if text.chars().count() > 1_000_000 {
+        return Err("ocr");
+    }
+    let ext = if markdown { "md" } else { "txt" };
+    let dest = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_file_name(format!("GlowSnip-ocr.{ext}"))
+        .add_filter(if markdown { "Markdown" } else { "Text" }, &[ext])
+        .save_file()
+        .await
+        .ok_or("dismissed")?;
+    if dest.path().exists() {
+        return Err("exists");
+    }
+    std::fs::write(dest.path(), text).map_err(|_| "save")
+}
 #[tauri::command(rename = "copy_text")]
 fn copy_plain(text: String) -> Result<()> {
     copy_text(text)
@@ -1582,6 +1607,7 @@ fn record_worker(
             || spec.spotlight
             || spec.trail
             || spec.keys
+            || spec.inset
         {
             if let Some(mut image) =
                 image::RgbaImage::from_raw(width, height, std::mem::take(&mut buffer))
@@ -1631,7 +1657,10 @@ fn record_worker(
                             record::stamp(&mut image, &combo);
                         }
                     }
-                    if spec.zoom > 1.0 {
+                    if spec.inset {
+                        record::inset(&mut image, pointer.x, pointer.y, spec.zoom);
+                    }
+                    if spec.zoom > 1.0 && !spec.inset {
                         image = record::follow(&image, pointer.x, pointer.y, spec.zoom);
                     }
                 } else if spec.keys {
@@ -1676,6 +1705,7 @@ struct RecSpec {
     spotlight: bool,
     trail: bool,
     keys: bool,
+    inset: bool,
     kind: movie::Kind,
 }
 
@@ -1688,6 +1718,7 @@ struct RecordStart {
     spotlight: Option<bool>,
     trail: Option<bool>,
     keys: Option<bool>,
+    inset: Option<bool>,
 }
 
 #[tauri::command]
@@ -1705,6 +1736,7 @@ fn record_start(
     let spotlight = opts.spotlight.unwrap_or(false);
     let trail = opts.trail.unwrap_or(false);
     let keys = opts.keys.unwrap_or(false);
+    let inset = opts.inset.unwrap_or(false);
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
@@ -1764,6 +1796,7 @@ fn record_start(
         spotlight,
         trail,
         keys,
+        inset,
         kind,
     };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1982,6 +2015,17 @@ async fn record_save(window: WebviewWindow, path: String, state: State<'_, Deskt
 }
 
 #[tauri::command]
+fn record_preview(path: String, state: State<Desktop>) -> Result<Response> {
+    let file = saved_recording(&path, &state)?;
+    let meta = std::fs::metadata(&file).map_err(|_| "record")?;
+    if !meta.is_file() || meta.len() > 800_000_000 {
+        return Err("record");
+    }
+    let bytes = std::fs::read(&file).map_err(|_| "record")?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
 fn scroll_cancel(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<()> {
     if cfg!(feature = "smoke-test") {
         return Err("denied");
@@ -2069,7 +2113,10 @@ fn extra_hotkey(
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
-    if !matches!(kind.as_str(), "record" | "ocr" | "translate") {
+    if !matches!(
+        kind.as_str(),
+        "record" | "ocr" | "translate" | "picker" | "delay"
+    ) {
         return Err("invalid");
     }
     let mut extras = state.extra_keys.lock().map_err(|_| "shortcut")?;
@@ -2093,6 +2140,8 @@ fn extra_hotkey(
     let event_name = match kind.as_str() {
         "record" => "capture-record",
         "ocr" => "capture-ocr",
+        "picker" => "picker",
+        "delay" => "delay",
         _ => "capture-translate",
     };
     window
@@ -2191,6 +2240,7 @@ fn main() {
             recognize,
             scan_codes,
             save_table,
+            save_text,
             smoke_mode,
             autostart_get,
             autostart_set,
@@ -2229,6 +2279,7 @@ fn main() {
             record_delete,
             record_copy,
             record_save,
+            record_preview,
             extra_hotkey,
             output_size,
             hotkey,

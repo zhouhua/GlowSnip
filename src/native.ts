@@ -49,7 +49,8 @@ export type Mark = {
   fill?: number | null
 }
 export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
-export type OcrLine = { text: string; x: number; y: number; w: number; h: number }
+export type OcrWord = { text: string; x: number; y: number; w: number; h: number }
+export type OcrLine = { text: string; x: number; y: number; w: number; h: number; words?: OcrWord[] }
 export type ScanCode = { kind: string; text: string; x: number; y: number; w: number; h: number }
 export type Action =
   | { op: 'select'; value: Region }
@@ -193,8 +194,9 @@ export const native = {
     openSettings: () => invoke<PermissionStatus>('guide_permission'),
   } satisfies PermissionAdapter,
   hotkey: (key: string) => invoke<void>('hotkey', { key }),
-  extraHotkey: (kind: 'record' | 'ocr' | 'translate', key: string) =>
+  extraHotkey: (kind: 'record' | 'ocr' | 'translate' | 'picker' | 'delay', key: string) =>
     invoke<void>('extra_hotkey', { kind, key }),
+  saveText: (text: string, markdown: boolean) => invoke<void>('save_text', { text, markdown }),
   listen: (
     start: () => void,
     pick: () => void,
@@ -285,11 +287,12 @@ export const native = {
     spotlight: boolean,
     trail: boolean,
     keys: boolean,
+    inset: boolean,
   ) =>
     invoke<string>('record_start', {
       id,
       revision,
-      opts: { cursor, format, zoom, clicks, spotlight, trail, keys },
+      opts: { cursor, format, zoom, clicks, spotlight, trail, keys, inset },
     }),
   recordPause: () => invoke<void>('record_pause'),
   recordResume: () => invoke<void>('record_resume'),
@@ -300,5 +303,6 @@ export const native = {
   recordDelete: (path: string) => invoke<void>('record_delete', { path }),
   recordCopy: (path: string) => invoke<void>('record_copy', { path }),
   recordSave: (path: string) => invoke<void>('record_save', { path }),
+  recordPreview: (path: string) => invoke<ArrayBuffer>('record_preview', { path }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

@@ -160,6 +160,7 @@ type RecordPrefs = {
   spotlight: boolean
   trail: boolean
   keys: boolean
+  inset: boolean
 }
 
 function recordPrefs(): RecordPrefs {
@@ -173,6 +174,7 @@ function recordPrefs(): RecordPrefs {
     spotlight: false,
     trail: false,
     keys: false,
+    inset: false,
   }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
@@ -193,6 +195,7 @@ function recordPrefs(): RecordPrefs {
       spotlight: parsed.spotlight === true,
       trail: parsed.trail === true,
       keys: parsed.keys === true,
+      inset: parsed.inset === true,
     }
   } catch {
     return fallback
@@ -241,6 +244,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [sheet, setSheet] = useState(false)
   const [ocr, setOcr] = useState<OcrLine[] | null>(null)
   const [ocrLine, setOcrLine] = useState<number | null>(null)
+  const [ocrWord, setOcrWord] = useState<string | null>(null)
+  const [recUrl, setRecUrl] = useState('')
   const [ocrText, setOcrText] = useState('')
   const [ocrBusy, setOcrBusy] = useState(false)
   const [preview, setPreview] = useState<OcrLine[] | null>(null)
@@ -371,6 +376,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         prefs.spotlight,
         prefs.trail,
         prefs.keys,
+        prefs.inset,
       )
       if (token !== recToken.current) {
         await native.recordCancel().catch(() => {})
@@ -681,6 +687,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       previewRev.current = next.revision
       setCodes(found)
       setOcrLine(null)
+      setOcrWord(null)
       setOcrText(lines.map((line) => line.text).join('\n'))
     } catch (e) {
       setError(errorText(e))
@@ -1213,6 +1220,31 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     }
   }, [prefs])
   useEffect(() => {
+    if (rec?.phase !== 'done' || !rec.path) {
+      setRecUrl((url) => {
+        if (url) URL.revokeObjectURL(url)
+        return ''
+      })
+      return
+    }
+    let stop = false
+    let created = ''
+    void native
+      .recordPreview(rec.path)
+      .then((raw) => {
+        if (stop) return
+        created = URL.createObjectURL(
+          new Blob([raw], { type: rec.path.endsWith('.gif') ? 'image/gif' : 'video/mp4' }),
+        )
+        setRecUrl(created)
+      })
+      .catch(() => {})
+    return () => {
+      stop = true
+      if (created) URL.revokeObjectURL(created)
+    }
+  }, [rec?.phase, rec?.path])
+  useEffect(() => {
     const cap = prefs.format === 'gif' ? 60 : 600
     const limit = prefs.seconds > 0 ? Math.min(prefs.seconds, cap) : cap
     if (rec?.phase === 'run' && recTime >= limit) void stopRecord()
@@ -1597,24 +1629,39 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               )}
               {(ocr ?? preview) &&
                 data.region &&
-                (ocr ?? preview)!.map((line, index) => (
-                  <rect
-                    key={index}
-                    className={ocrLine === index ? 'ocr-hit current' : 'ocr-hit'}
-                    x={data.region!.x + line.x}
-                    y={data.region!.y + line.y}
-                    width={line.w}
-                    height={line.h}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => {
-                      if (!ocr && preview) {
-                        setOcr(preview)
-                        setOcrText(preview.map((line) => line.text).join('\n'))
+                (ocr ?? preview)!.flatMap((line, index) => {
+                  const boxes =
+                    line.words && line.words.length
+                      ? line.words.map((word, wordIndex) => ({
+                          key: index + '-' + wordIndex,
+                          box: word,
+                          word: word.text,
+                        }))
+                      : [{ key: String(index), box: line, word: null as string | null }]
+                  return boxes.map(({ key, box, word }) => (
+                    <rect
+                      key={key}
+                      className={
+                        ocrLine === index && (!word || ocrWord === word)
+                          ? 'ocr-hit current'
+                          : 'ocr-hit'
                       }
-                      setOcrLine(index)
-                    }}
-                  />
-                ))}
+                      x={data.region!.x + box.x}
+                      y={data.region!.y + box.y}
+                      width={box.w}
+                      height={box.h}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        if (!ocr && preview) {
+                          setOcr(preview)
+                          setOcrText(preview.map((item) => item.text).join('\n'))
+                        }
+                        setOcrLine(index)
+                        setOcrWord(word)
+                      }}
+                    />
+                  ))
+                })}
               {drag?.mark && !drag.editing && (
                 <MarkPreview mark={drag.mark} number={nextNumber} scale={sx} />
               )}
@@ -2054,6 +2101,14 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             {t('显示快捷键', 'Show shortcuts')}
           </label>
           <label>
+            <input
+              type="checkbox"
+              checked={prefs.inset}
+              onChange={(e) => setPrefs({ ...prefs, inset: e.target.checked })}
+            />
+            {t('局部放大', 'Inset zoom')}
+          </label>
+          <label>
             {t('跟随放大', 'Follow zoom')}
             <select
               value={prefs.zoom}
@@ -2098,6 +2153,12 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       {rec?.phase === 'done' && (
         <div className="record-done">
           <p>{t('录制已保存', 'Recording saved')}</p>
+          {recUrl &&
+            (rec.path.endsWith('.gif') ? (
+              <img className="record-preview" src={recUrl} alt="" />
+            ) : (
+              <video className="record-preview" src={recUrl} controls />
+            ))}
           <div>
             <button type="button" onClick={() => void native.recordShow(rec.path).catch((e) => setError(errorText(e)))}>
               {t('打开文件', 'Open file')}
@@ -2261,6 +2322,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         <OcrSheet
           text={ocrText}
           line={ocrLine}
+          word={ocrWord}
           busy={ocrBusy}
           lines={ocr}
           codes={codes}
@@ -2271,7 +2333,15 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
             })
           }
-          close={() => setOcr(null)}
+          saveText={(text, markdown) =>
+            void native.saveText(text, markdown).catch((e) => {
+              if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+            })
+          }
+          close={() => {
+            setOcr(null)
+            setOcrWord(null)
+          }}
         />
       )}
       {sheet && data.region && (
