@@ -24,6 +24,7 @@ import {
   Trash2,
   ChevronsDown,
   Languages,
+  Sparkles,
   ScanText,
   Video,
   ZoomIn,
@@ -82,6 +83,7 @@ import { readPrefs, type Output } from './exportSettings'
 import { SaveSheet } from './SaveSheet'
 import { OcrSheet } from './OcrSheet'
 import { TranslateSheet } from './TranslateSheet'
+import { AiSheet, type AiTurn } from './AiSheet'
 import { ScrollSheet } from './ScrollSheet'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
@@ -221,6 +223,21 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [translateBusy, setTranslateBusy] = useState(false)
   const [bilingual, setBilingual] = useState(false)
   const [peek, setPeek] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiUrl, setAiUrl] = useState('')
+  const [aiModel, setAiModel] = useState('')
+  const [aiKey, setAiKey] = useState('')
+  const [aiKeySet, setAiKeySet] = useState(false)
+  const [aiPrompt, setAiPrompt] = useState('')
+  const [aiTurns, setAiTurns] = useState<AiTurn[]>([])
+  const [aiDraft, setAiDraft] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiTemp, setAiTemp] = useState(false)
+  const [aiSession, setAiSession] = useState<number | null>(null)
+  const [aiConfirm, setAiConfirm] = useState(false)
+  const [aiPending, setAiPending] = useState<{ prompt: string; regenerate: boolean }>()
+  const aiToken = useRef(0)
+  const aiRev = useRef(-1)
   const [scroll, setScroll] = useState<ScrollState | null>(null)
   const scrollRun = useRef(false)
   const [rec, setRec] = useState<{
@@ -675,6 +692,113 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setTranslateBusy(false)
     }
   }
+  async function openAi() {
+    if (!data.region) return
+    setError('')
+    setAiOpen(true)
+    try {
+      const config = await native.aiConfig()
+      setAiUrl(config.url)
+      setAiModel(config.model)
+      setAiKeySet(config.has_key)
+      setAiKey('')
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function saveAi() {
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      if (aiKey) setAiKeySet(true)
+      setAiKey('')
+      setNotice(t('已保存 AI 设置', 'AI settings saved'))
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function testAi() {
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      await native.aiTest()
+      setNotice(t('服务已响应', 'The service responded'))
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  function hostOf(url: string) {
+    try {
+      return new URL(url).host
+    } catch {
+      return url
+    }
+  }
+  async function askAi(prompt: string, regenerate = false) {
+    const text = prompt.trim()
+    if (!data.region || aiBusy || !text) return
+    if (!localStorage.getItem('glowsnip.ai.warned')) {
+      setAiPending({ prompt: text, regenerate })
+      setAiConfirm(true)
+      return
+    }
+    const next = writing ? await finishText() : data
+    if (!next?.region) return
+    if (aiRev.current !== next.revision) {
+      setAiTurns([])
+      setAiSession(null)
+      aiRev.current = next.revision
+    }
+    const token = Date.now()
+    aiToken.current = token
+    setAiBusy(true)
+    setAiDraft('')
+    setError('')
+    setAiPrompt('')
+    let stop = () => {}
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      const unlisten = await native.onAiDelta((got, delta) => {
+        if (got === token) setAiDraft((prev) => prev + delta)
+      })
+      stop = unlisten
+      const source = pin?.history ? 'draft' : pin ? 'pin' : 'capture'
+      const answer = await native.aiAsk(
+        source,
+        id,
+        next.revision,
+        text,
+        aiSession,
+        aiTemp,
+        token,
+        regenerate,
+      )
+      if (aiToken.current !== token) return
+      setAiSession(answer.session)
+      setAiTurns((prev) => {
+        const base = regenerate ? prev.slice(0, -2) : prev
+        return [...base, { role: 'user', text }, { role: 'assistant', text: answer.text }]
+      })
+      setAiDraft('')
+    } catch (e) {
+      if (String(e) !== 'denied' && String(e) !== 'stopped') setError(errorText(e))
+    } finally {
+      stop()
+      setAiBusy(false)
+    }
+  }
+  async function closeAi() {
+    setAiOpen(false)
+    if (aiTemp && aiSession) {
+      try {
+        await native.aiDelete(aiSession)
+      } catch {
+        /* Temporary sessions stay unreachable from the library if delete fails. */
+      }
+    }
+    if (aiTemp) {
+      setAiTurns([])
+      setAiSession(null)
+    }
+  }
   async function copyRecognized(text: string) {
     try {
       await native.copyText(text)
@@ -1078,6 +1202,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         }
         return
       }
+      if (aiOpen) {
+        if (k === 'escape') {
+          e.preventDefault()
+          void closeAi()
+        }
+        return
+      }
       if (scroll) {
         if (k === 'escape') {
           e.preventDefault()
@@ -1176,6 +1307,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         e.preventDefault()
         void openTranslate()
       }
+      if (data.region && !cmd && !e.altKey && !e.repeat && k === 'a') {
+        e.preventDefault()
+        void openAi()
+      }
       if (!pin && data.region && !cmd && !e.altKey && !e.repeat && k === 'l') {
         e.preventDefault()
         void beginScroll()
@@ -1261,6 +1396,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           if (!composing.current) discardText()
         } else if (translateOpen) {
           setTranslateOpen(false)
+        } else if (aiOpen) {
+          void closeAi()
         } else if (focus !== undefined || active.current?.editing) {
           abortDrag()
           setFocus(undefined)
@@ -1508,6 +1645,15 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             onClick={() => void openTranslate()}
           >
             <Languages />
+          </button>
+          <button
+            title={t('AI 助手 (A)', 'AI assistant (A)')}
+            aria-label={t('AI 助手', 'AI assistant')}
+            aria-pressed={aiOpen}
+            disabled={!data.region}
+            onClick={() => void openAi()}
+          >
+            <Sparkles />
           </button>
           {!pin && (
             <button
@@ -1856,6 +2002,38 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           run={() => void runTranslate()}
           copy={() => void copyRecognized(translateOut)}
           close={() => setTranslateOpen(false)}
+        />
+      )}
+      {aiOpen && (
+        <AiSheet
+          url={aiUrl}
+          model={aiModel}
+          keySet={aiKeySet}
+          apiKey={aiKey}
+          prompt={aiPrompt}
+          turns={aiTurns}
+          draft={aiDraft}
+          busy={aiBusy}
+          temporary={aiTemp}
+          confirm={aiConfirm}
+          host={hostOf(aiUrl)}
+          setUrl={setAiUrl}
+          setModel={setAiModel}
+          setApiKey={setAiKey}
+          setPrompt={setAiPrompt}
+          setTemporary={setAiTemp}
+          save={() => void saveAi()}
+          test={() => void testAi()}
+          ask={(prompt, regenerate) => void askAi(prompt, regenerate)}
+          stop={() => void native.aiStop()}
+          copy={(text) => void copyRecognized(text)}
+          accept={() => {
+            localStorage.setItem('glowsnip.ai.warned', '1')
+            setAiConfirm(false)
+            if (aiPending) void askAi(aiPending.prompt, aiPending.regenerate)
+            setAiPending(undefined)
+          }}
+          close={() => void closeAi()}
         />
       )}
       {ocr && (

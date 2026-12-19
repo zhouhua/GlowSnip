@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod ai;
 mod annotation;
 mod color;
 mod history;
+mod http;
 mod movie;
 mod ocr;
 mod output;
@@ -74,6 +76,7 @@ struct Desktop {
     shortcut: Mutex<Option<Shortcut>>,
     recording: Mutex<Option<RecJob>>,
     last_record: Mutex<Option<std::path::PathBuf>>,
+    ai_cancel: std::sync::atomic::AtomicBool,
 }
 struct RecJob {
     tx: std::sync::mpsc::Sender<RecCmd>,
@@ -655,6 +658,338 @@ async fn translate_text(
         source: text,
         translated,
     })
+}
+
+#[derive(serde::Serialize)]
+struct AiConfig {
+    url: String,
+    model: String,
+    has_key: bool,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct AiDelta {
+    token: u64,
+    text: String,
+}
+
+#[derive(serde::Serialize)]
+struct AiAnswer {
+    session: u64,
+    text: String,
+}
+
+fn ai_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "storage")?
+        .join("ai-v1");
+    std::fs::create_dir_all(&dir).map_err(|_| "storage")?;
+    Ok(dir)
+}
+
+fn load_ai_prefs(app: &tauri::AppHandle) -> ai::Prefs {
+    let Ok(dir) = ai_dir(app) else {
+        return ai::Prefs::default();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("ai.json")) else {
+        return ai::Prefs::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn load_ai_key(app: &tauri::AppHandle) -> Result<String> {
+    let path = ai_dir(app)?.join("ai-key");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Ok(String::new());
+    };
+    let plain = vault::protect(&bytes, false)?;
+    String::from_utf8(plain).map_err(|_| "storage")
+}
+
+#[tauri::command]
+fn ai_config(app: tauri::AppHandle) -> Result<AiConfig> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let prefs = load_ai_prefs(&app);
+    Ok(AiConfig {
+        has_key: ai_dir(&app)
+            .map(|dir| dir.join("ai-key").is_file())
+            .unwrap_or(false),
+        url: prefs.url,
+        model: prefs.model,
+    })
+}
+
+#[tauri::command]
+fn ai_save(app: tauri::AppHandle, url: String, model: String, key: Option<String>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let url = if url.trim().is_empty() {
+        String::new()
+    } else {
+        ai::chat_url(&url)?;
+        translate::endpoint(&url)?.to_string()
+    };
+    if !model.trim().is_empty() {
+        ai::model_name(&model)?;
+    }
+    let dir = ai_dir(&app)?;
+    std::fs::write(
+        dir.join("ai.json"),
+        serde_json::to_vec(&ai::Prefs {
+            url,
+            model: model.trim().to_string(),
+        })
+        .map_err(|_| "storage")?,
+    )
+    .map_err(|_| "storage")?;
+    if let Some(key) = key {
+        let path = dir.join("ai-key");
+        if key.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else if key.chars().count() <= 500 {
+            let sealed = vault::protect(key.as_bytes(), true)?;
+            std::fs::write(path, sealed).map_err(|_| "storage")?;
+        } else {
+            return Err("ai");
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn ai_stop(state: State<'_, Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    state
+        .ai_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+fn capture_image(
+    window: &WebviewWindow,
+    state: &Desktop,
+    source: &str,
+    id: u64,
+    revision: u64,
+) -> Result<image::RgbaImage> {
+    match source {
+        "capture" => state.access(window.label(), id, |a| {
+            if a.data.edit.revision != revision {
+                return Err("stale");
+            }
+            a.data.render(revision)
+        }),
+        "draft" => {
+            home(window)?;
+            history::rendered(window.app_handle(), id, revision)
+        }
+        "pin" => pin::rendered(window, id, revision),
+        _ => Err("ai"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AiAsk {
+    source: String,
+    id: u64,
+    revision: u64,
+    prompt: String,
+    session: Option<u64>,
+    temporary: bool,
+    token: u64,
+    regenerate: bool,
+}
+
+#[tauri::command]
+async fn ai_ask(window: WebviewWindow, ask: AiAsk, state: State<'_, Desktop>) -> Result<AiAnswer> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let AiAsk {
+        source,
+        id,
+        revision,
+        prompt,
+        session,
+        temporary,
+        token,
+        regenerate,
+    } = ask;
+    let prompt = ai::prompt_text(&prompt)?.to_string();
+    let app = window.app_handle().clone();
+    let dir = ai_dir(&app)?;
+    let (png, mut turns, mut meta) = if source == "session" {
+        home(&window)?;
+        let session = session.ok_or("stale")?;
+        let (meta, turns, png) = ai::load(&dir, session)?;
+        (png, turns, meta)
+    } else {
+        let image = capture_image(&window, &state, &source, id, revision)?;
+        let png = ai::encode_image(&image)?;
+        if let Some(session) = session {
+            let (meta, turns, _) = ai::load(&dir, session)?;
+            (png, turns, meta)
+        } else {
+            (
+                png,
+                Vec::new(),
+                ai::SessionMeta {
+                    id: 0,
+                    created: pin_store::now(),
+                    title: ai::title_of(&prompt),
+                    favorite: false,
+                    temporary,
+                },
+            )
+        }
+    };
+    if regenerate {
+        if turns.last().is_some_and(|turn| turn.role == "assistant") {
+            turns.pop();
+        }
+        if turns.last().is_some_and(|turn| turn.role == "user") {
+            turns.pop();
+        }
+    }
+    if source != "session" {
+        translate_alive(&window, &state, &source, id, revision)?;
+    }
+    let prefs = load_ai_prefs(&app);
+    let key = load_ai_key(&app)?;
+    let body = ai::payload(&prefs.model, &turns, &prompt, Some(&png), true)?;
+    state
+        .ai_cancel
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let url = prefs.url.clone();
+    let app_events = app.clone();
+    let text = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_events.state::<Desktop>();
+        ai::complete(&url, &key, &body, &state.ai_cancel, &mut |delta| {
+            let _ = app_events.emit(
+                "ai-delta",
+                AiDelta {
+                    token,
+                    text: delta.to_string(),
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|_| "ai")??;
+    if source != "session" {
+        translate_alive(&window, &state, &source, id, revision)?;
+    }
+    turns.push(ai::Turn {
+        role: "user".into(),
+        text: prompt,
+    });
+    turns.push(ai::Turn {
+        role: "assistant".into(),
+        text: text.clone(),
+    });
+    meta.temporary = temporary || meta.temporary;
+    let saved = ai::save_session(&dir, meta, &turns, &png)?;
+    Ok(AiAnswer {
+        session: saved.id,
+        text,
+    })
+}
+
+#[tauri::command]
+async fn ai_test(app: tauri::AppHandle, state: State<'_, Desktop>) -> Result<String> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let prefs = load_ai_prefs(&app);
+    let key = load_ai_key(&app)?;
+    let body = ai::payload(&prefs.model, &[], "Reply with OK.", None, false)?;
+    state
+        .ai_cancel
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        ai::complete(&prefs.url, &key, &body, &state.ai_cancel, &mut |_| {})
+    })
+    .await
+    .map_err(|_| "ai")?
+}
+
+#[tauri::command]
+fn ai_list(window: WebviewWindow, query: Option<String>) -> Result<Vec<ai::SessionMeta>> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    home(&window)?;
+    ai::list(
+        &ai_dir(window.app_handle())?,
+        query.as_deref().unwrap_or(""),
+    )
+}
+
+#[tauri::command]
+fn ai_get(window: WebviewWindow, id: u64) -> Result<(ai::SessionMeta, Vec<ai::Turn>, Vec<u8>)> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    home(&window)?;
+    ai::load(&ai_dir(window.app_handle())?, id)
+}
+
+#[tauri::command]
+fn ai_rename(window: WebviewWindow, id: u64, title: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    home(&window)?;
+    ai::update_meta(&ai_dir(window.app_handle())?, id, Some(title), None)
+}
+
+#[tauri::command]
+fn ai_star(window: WebviewWindow, id: u64, favorite: bool) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    home(&window)?;
+    ai::update_meta(&ai_dir(window.app_handle())?, id, None, Some(favorite))
+}
+
+#[tauri::command]
+fn ai_delete(window: WebviewWindow, id: u64) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dir = ai_dir(window.app_handle())?;
+    if window.label() != "main" {
+        let (meta, _, _) = ai::load(&dir, id)?;
+        if !meta.temporary {
+            return Err("denied");
+        }
+    }
+    ai::delete(&dir, id)
+}
+
+#[tauri::command]
+async fn ai_export(window: WebviewWindow, id: u64) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    home(&window)?;
+    let (meta, turns, _) = ai::load(&ai_dir(window.app_handle())?, id)?;
+    let dest = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_file_name("GlowSnip-AI.md")
+        .add_filter("Markdown", &["md"])
+        .save_file()
+        .await
+        .ok_or("dismissed")?;
+    std::fs::write(dest.path(), ai::markdown(&meta, &turns)).map_err(|_| "save")
 }
 
 #[derive(serde::Serialize)]
@@ -1442,6 +1777,17 @@ fn main() {
             translate_config,
             translate_save,
             translate_text,
+            ai_config,
+            ai_save,
+            ai_stop,
+            ai_ask,
+            ai_test,
+            ai_list,
+            ai_get,
+            ai_star,
+            ai_rename,
+            ai_delete,
+            ai_export,
             scroll_begin,
             scroll_step,
             scroll_hold,

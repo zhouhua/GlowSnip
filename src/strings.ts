@@ -91,6 +91,15 @@ export const errorText = (err: unknown) => {
       return t('无法完成本次录制。', 'Cannot finish this recording.')
     case 'translate':
       return t('翻译没有完成。', 'Translation did not finish.')
+    case 'ai':
+      return t('这次提问没有完成。', 'This question did not finish.')
+    case 'aiUrl':
+      return t(
+        '请填写 https 地址。只有本机服务可以使用 http。',
+        'Use an https address. Plain http is allowed only for a service on this machine.',
+      )
+    case 'stopped':
+      return t('已停止生成。', 'Generation stopped.')
     case 'translateUrl':
       return t(
         '请填写 https 地址。只有本机服务可以使用 http。',

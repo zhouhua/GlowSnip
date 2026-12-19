@@ -25,6 +25,7 @@ import {
   ListChecks,
   CheckSquare,
   Square,
+  Sparkles,
 } from 'lucide-react'
 import {
   native,
@@ -46,6 +47,7 @@ import {
   titleOf,
 } from './LibraryDialogs'
 import { PinPanel } from './PinPanel'
+import { AiPanel } from './AiPanel'
 import { Editor } from './Editor'
 import './library.css'
 
@@ -62,12 +64,13 @@ type Props = {
   preferences: ReactNode
   children: ReactNode
 }
-type Page = 'history' | 'favorites' | 'settings' | 'pins'
+type Page = 'history' | 'favorites' | 'settings' | 'pins' | 'ai'
 type Draft = { imported: boolean; id: number; edit: Edit; image: ImageData }
 const names = {
   history: t('历史记录', 'History'),
   favorites: t('我的收藏', 'Favorites'),
   pins: t('贴图管理', 'Pins'),
+  ai: t('AI 对话', 'AI chats'),
   settings: t('偏好设置', 'Preferences'),
 }
 const sourceNames = {
@@ -486,6 +489,7 @@ export function Library(props: Props) {
               ['history', History],
               ['favorites', Star],
               ['pins', Pin],
+              ['ai', Sparkles],
               ['settings', Settings],
             ] as const
           ).map(([key, Icon]) => (
@@ -496,7 +500,7 @@ export function Library(props: Props) {
             >
               <Icon size={17} />
               {names[key]}
-              {key !== 'settings' && key !== 'pins' && (
+              {key !== 'settings' && key !== 'pins' && key !== 'ai' && (
                 <small>{key === 'history' ? items.length : favorites}</small>
               )}
             </button>
@@ -672,6 +676,8 @@ export function Library(props: Props) {
         )}
         {page === 'pins' ? (
           <PinPanel />
+        ) : page === 'ai' ? (
+          <AiPanel />
         ) : page === 'settings' ? (
           <div className="settings-scroll">
             <h2>{t('截图', 'Capture')}</h2>

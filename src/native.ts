@@ -88,6 +88,14 @@ export type PinCommand =
   | { op: 'zoom'; value: number; x: number; y: number }
   | { op: 'commit'; revision: number }
 
+export type AiSession = {
+  id: number
+  created: number
+  title: string
+  favorite: boolean
+  temporary: boolean
+}
+export type AiTurn = { role: 'user' | 'assistant'; text: string }
 export type HistoryEntry = {
   id: number
   created: number
@@ -194,6 +202,32 @@ export const native = {
     invoke<void>('translate_save', { url, source, target, key }),
   translateText: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
     invoke<{ source: string; translated: string }>('translate_text', { source, id, revision }),
+  aiConfig: () => invoke<{ url: string; model: string; has_key: boolean }>('ai_config'),
+  aiSave: (url: string, model: string, key: string | null) =>
+    invoke<void>('ai_save', { url, model, key }),
+  aiStop: () => invoke<void>('ai_stop'),
+  aiAsk: (
+    source: 'capture' | 'draft' | 'pin' | 'session',
+    id: number,
+    revision: number,
+    prompt: string,
+    session: number | null,
+    temporary: boolean,
+    token: number,
+    regenerate: boolean,
+  ) =>
+    invoke<{ session: number; text: string }>('ai_ask', {
+      ask: { source, id, revision, prompt, session, temporary, token, regenerate },
+    }),
+  aiTest: () => invoke<string>('ai_test'),
+  aiList: (query = '') => invoke<AiSession[]>('ai_list', { query }),
+  aiGet: (id: number) => invoke<[AiSession, AiTurn[], number[]]>('ai_get', { id }),
+  aiRename: (id: number, title: string) => invoke<void>('ai_rename', { id, title }),
+  aiStar: (id: number, favorite: boolean) => invoke<void>('ai_star', { id, favorite }),
+  aiDelete: (id: number) => invoke<void>('ai_delete', { id }),
+  aiExport: (id: number) => invoke<void>('ai_export', { id }),
+  onAiDelta: (fn: (token: number, text: string) => void) =>
+    listen<{ token: number; text: string }>('ai-delta', (event) => fn(event.payload.token, event.payload.text)),
   scrollBegin: (id: number, revision: number) => invoke<ScrollState>('scroll_begin', { id, revision }),
   scrollStep: (id: number, forward: boolean) => invoke<ScrollState>('scroll_step', { id, forward }),
   scrollHold: (id: number) => invoke<ScrollState>('scroll_hold', { id }),

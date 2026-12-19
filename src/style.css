@@ -303,6 +303,87 @@ dialog::backdrop {
   white-space: pre-wrap;
   font: 13px/1.5 sans-serif;
 }
+.ai-sheet {
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(560px, calc(100vh - 32px));
+}
+.ai-sheet label,
+.ai-sheet input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.ai-sheet input,
+.ai-panel input,
+.ai-panel textarea {
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  padding: 0 8px;
+}
+.ai-presets,
+.ai-turn-actions,
+.ai-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ai-chat {
+  overflow: auto;
+  max-height: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-ask,
+.ai-answer {
+  padding: 8px;
+  border-radius: 8px;
+  background: #0000000a;
+  user-select: text;
+  white-space: pre-wrap;
+}
+.ai-reply p,
+.ai-answer p {
+  margin: 0 0 6px;
+}
+.ai-temp {
+  flex-direction: row !important;
+  align-items: center;
+  margin-right: auto;
+}
+.ai-panel {
+  padding: 8px 4px 24px;
+}
+.ai-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+}
+.ai-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-list button {
+  text-align: left;
+  height: auto;
+  padding: 8px;
+}
+.ai-detail img {
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+}
+.ai-detail textarea,
+.ai-panel textarea {
+  min-height: 72px;
+  height: auto;
+  padding: 8px;
+}
 .translate-cover {
   position: absolute;
   z-index: 4;
