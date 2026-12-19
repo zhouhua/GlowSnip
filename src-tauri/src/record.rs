@@ -201,7 +201,50 @@ pub fn inset(image: &mut image::RgbaImage, cx: i32, cy: i32, zoom: f64) {
     }
 }
 
-pub fn stamp(image: &mut image::RgbaImage, text: &str) {
+pub fn cursor_ring(image: &mut image::RgbaImage, x: i32, y: i32) {
+    let (width, height) = image.dimensions();
+    for py in (y - 12)..=(y + 12) {
+        for px in (x - 12)..=(x + 12) {
+            if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                continue;
+            }
+            let dx = px as f32 - x as f32;
+            let dy = py as f32 - y as f32;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if (dist - 9.0).abs() > 1.6 {
+                continue;
+            }
+            let pixel = image.get_pixel_mut(px as u32, py as u32);
+            pixel[0] = ((255 * 200 + u32::from(pixel[0]) * 55) / 255) as u8;
+            pixel[1] = ((196 * 200 + u32::from(pixel[1]) * 55) / 255) as u8;
+            pixel[2] = ((72 * 200 + u32::from(pixel[2]) * 55) / 255) as u8;
+            pixel[3] = 255;
+        }
+    }
+}
+
+pub fn cursor_arrow(image: &mut image::RgbaImage, x: i32, y: i32) {
+    let (width, height) = image.dimensions();
+    for row in 0..16 {
+        let span = if row < 11 { row + 1 } else { 16 - row };
+        for col in 0..span {
+            let px = x + col;
+            let py = y + row;
+            if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                continue;
+            }
+            let edge = col == 0 || col + 1 == span || row == 0;
+            let pixel = image.get_pixel_mut(px as u32, py as u32);
+            *pixel = if edge {
+                image::Rgba([20, 20, 20, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            };
+        }
+    }
+}
+
+pub fn stamp_at(image: &mut image::RgbaImage, text: &str, top: bool) {
     let label: String = text
         .chars()
         .map(|ch| ch.to_ascii_uppercase())
@@ -220,7 +263,7 @@ pub fn stamp(image: &mut image::RgbaImage, text: &str) {
         return;
     }
     let origin_x = 8;
-    let origin_y = img_h - height - 8;
+    let origin_y = if top { 8 } else { img_h - height - 8 };
     for y in 0..height {
         for x in 0..width {
             let pixel = image.get_pixel_mut(origin_x + x, origin_y + y);
@@ -711,8 +754,20 @@ mod tests {
         let mut trail_image = image::RgbaImage::from_pixel(200, 80, image::Rgba([10, 10, 10, 255]));
         trail(&mut trail_image, &[(8, 8), (20, 20)]);
         assert_ne!(trail_image.get_pixel(20, 20).0, [10, 10, 10, 255]);
-        stamp(&mut trail_image, "Cmd+Shift+A");
+        stamp_at(&mut trail_image, "Cmd+Shift+A", false);
         assert_ne!(trail_image.get_pixel(10, 60).0, [10, 10, 10, 255]);
+        let mut top_stamp = image::RgbaImage::from_pixel(200, 80, image::Rgba([10, 10, 10, 255]));
+        stamp_at(&mut top_stamp, "Cmd+Shift+A", true);
+        assert_ne!(top_stamp.get_pixel(10, 12).0, [10, 10, 10, 255]);
+        assert_eq!(top_stamp.get_pixel(10, 60).0, [10, 10, 10, 255]);
+        let mut ring = image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 10, 10, 255]));
+        cursor_ring(&mut ring, 16, 16);
+        assert_ne!(ring.get_pixel(16, 7).0, [10, 10, 10, 255]);
+        assert_eq!(ring.get_pixel(16, 16).0, [10, 10, 10, 255]);
+        let mut arrow = image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 10, 10, 255]));
+        cursor_arrow(&mut arrow, 4, 4);
+        assert_ne!(arrow.get_pixel(4, 4).0, [10, 10, 10, 255]);
+        assert_eq!(arrow.get_pixel(30, 30).0, [10, 10, 10, 255]);
         let mut inset_image =
             image::RgbaImage::from_fn(120, 120, |x, y| image::Rgba([x as u8, y as u8, 40, 255]));
         inset(&mut inset_image, 20, 20, 2.0);

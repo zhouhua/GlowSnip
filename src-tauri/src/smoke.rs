@@ -82,7 +82,7 @@ pub fn start(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
     let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
-        .initialization_script("localStorage.welcomed='1'");
+        .initialization_script("localStorage.welcomed='1';localStorage.historyNoted='1'");
     #[cfg(target_os = "macos")]
     let builder =
         builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);

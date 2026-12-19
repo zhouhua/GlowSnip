@@ -57,6 +57,7 @@ import {
   type Region,
 } from './geometry'
 import { errorText, mod, t, zh } from './strings'
+import { hoverItems, type HintItem } from './ocrHint'
 
 import { clipped, isMask, previewMasks, type Mask } from './redaction'
 import { TextInput, TextTools } from './TextTools'
@@ -86,7 +87,6 @@ import { OcrSheet } from './OcrSheet'
 import { TranslateSheet } from './TranslateSheet'
 import { AiSheet, type AiTurn } from './AiSheet'
 import { ScrollSheet } from './ScrollSheet'
-import { findTokens } from './ocrText'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
@@ -154,6 +154,7 @@ type PinEditor = {
 type RecordPrefs = {
   format: 'mp4' | 'gif'
   cursor: boolean
+  cursorStyle: 'system' | 'ring' | 'arrow'
   countdown: boolean
   seconds: number
   zoom: number
@@ -161,6 +162,7 @@ type RecordPrefs = {
   spotlight: boolean
   trail: boolean
   keys: boolean
+  keyPos: 'bottom' | 'top'
   inset: boolean
   preview: boolean
   system: boolean
@@ -173,6 +175,7 @@ function recordPrefs(): RecordPrefs {
   const fallback: RecordPrefs = {
     format: 'mp4',
     cursor: true,
+    cursorStyle: 'system',
     countdown: true,
     seconds: 0,
     zoom: 0,
@@ -180,6 +183,7 @@ function recordPrefs(): RecordPrefs {
     spotlight: false,
     trail: false,
     keys: false,
+    keyPos: 'bottom',
     inset: false,
     preview: true,
     system: true,
@@ -199,6 +203,10 @@ function recordPrefs(): RecordPrefs {
     return {
       format,
       cursor: parsed.cursor !== false,
+      cursorStyle:
+        parsed.cursorStyle === 'ring' || parsed.cursorStyle === 'arrow'
+          ? parsed.cursorStyle
+          : 'system',
       countdown: parsed.countdown !== false,
       seconds: format === 'gif' && seconds > 60 ? 60 : seconds,
       zoom,
@@ -206,6 +214,7 @@ function recordPrefs(): RecordPrefs {
       spotlight: parsed.spotlight === true,
       trail: parsed.trail === true,
       keys: parsed.keys === true,
+      keyPos: parsed.keyPos === 'top' ? 'top' : 'bottom',
       inset: parsed.inset === true,
       preview: parsed.preview !== false,
       system: parsed.system !== false,
@@ -266,7 +275,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [ocrBusy, setOcrBusy] = useState(false)
   const [preview, setPreview] = useState<OcrLine[] | null>(null)
   const [codes, setCodes] = useState<ScanCode[]>([])
-  const [hint, setHint] = useState<{ x: number; y: number; items: string[] }>()
+  const [hint, setHint] = useState<{ x: number; y: number; items: HintItem[] }>()
   const hintTimer = useRef(0)
   const previewRev = useRef(-1)
   const [translateOpen, setTranslateOpen] = useState(false)
@@ -318,6 +327,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const recBusy = useRef(false)
   const [inkOn, setInkOn] = useState(false)
   const [sizeEdit, setSizeEdit] = useState(false)
+  const [sizeLock, setSizeLock] = useState(true)
   const [sizeDraft, setSizeDraft] = useState({ w: '', h: '' })
   useEffect(() => {
     if (!notice) return
@@ -400,12 +410,14 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         id,
         data.revision,
         prefs.cursor,
+        prefs.cursorStyle,
         prefs.format,
         prefs.zoom,
         prefs.clicks,
         prefs.spotlight,
         prefs.trail,
         prefs.keys,
+        prefs.keyPos,
         prefs.inset,
         prefs.format === 'mp4' && prefs.system,
         prefs.format === 'mp4' && prefs.mic,
@@ -478,8 +490,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setSizeEdit(false)
       return
     }
-    const w = clamp(Math.round(Number(sizeDraft.w)), 1, meta.width - data.region.x)
-    const h = clamp(Math.round(Number(sizeDraft.h)), 1, meta.height - data.region.y)
+    let w = clamp(Math.round(Number(sizeDraft.w)), 1, meta.width - data.region.x)
+    let h = clamp(Math.round(Number(sizeDraft.h)), 1, meta.height - data.region.y)
+    if (sizeLock && data.region.w > 0 && data.region.h > 0) {
+      h = clamp(Math.round((w * data.region.h) / data.region.w), 1, meta.height - data.region.y)
+      if (h === meta.height - data.region.y)
+        w = clamp(Math.round((h * data.region.w) / data.region.h), 1, meta.width - data.region.x)
+    }
     setSizeEdit(false)
     if (!Number.isFinite(w) || !Number.isFinite(h)) return
     if (w === data.region.w && h === data.region.h) return
@@ -1799,20 +1816,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                         const line = (ocr ?? preview)?.[index]
                         if (!line || tool || drag) return
                         hintTimer.current = window.setTimeout(() => {
-                          const items = [
-                            ...findTokens(line.text).map((token) => token.value),
-                            ...codes
-                              .filter(
-                                (code) =>
-                                  code.x < line.x + line.w &&
-                                  code.x + code.w > line.x &&
-                                  code.y < line.y + line.h &&
-                                  code.y + code.h > line.y,
-                              )
-                              .map((code) => code.text),
-                          ]
-                          if (items.length)
-                            setHint({ x: e.clientX, y: e.clientY, items: [...new Set(items)] })
+                          const items = hoverItems(line, ocr ?? preview ?? [], codes)
+                          if (items.length) setHint({ x: e.clientX, y: e.clientY, items })
                         }, 300)
                       }}
                       onPointerLeave={() => {
@@ -1849,26 +1854,65 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             {sizeEdit && data.region ? (
               <span
                 className="tag size-edit"
-                style={{ top: rect.y < 34 ? 6 : -34, left: clamp(rect.x, 4, width - 178) - rect.x }}
+                style={{ top: rect.y < 34 ? 6 : -34, left: clamp(rect.x, 4, width - 248) - rect.x }}
                 onPointerDown={(e) => e.stopPropagation()}
               >
                 <input
                   aria-label={t('宽度', 'Width')}
                   value={sizeDraft.w}
-                  onChange={(e) => setSizeDraft({ ...sizeDraft, w: e.target.value })}
+                  onChange={(e) => {
+                    const w = e.target.value
+                    if (!sizeLock || !data.region?.w) {
+                      setSizeDraft({ ...sizeDraft, w })
+                      return
+                    }
+                    const next = Math.round(Number(w))
+                    setSizeDraft({
+                      w,
+                      h: Number.isFinite(next)
+                        ? String(Math.max(1, Math.round((next * data.region.h) / data.region.w)))
+                        : sizeDraft.h,
+                    })
+                  }}
                   onKeyDown={(e) => {
                     e.stopPropagation()
                     if (e.key === 'Enter') {
                       e.preventDefault()
                       commitSize()
                     } else if (e.key === 'Escape') setSizeEdit(false)
+                    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      const step = (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1)
+                      const w = String(Math.max(1, Math.round(Number(sizeDraft.w) || 1) + step))
+                      if (!sizeLock || !data.region?.w) setSizeDraft({ ...sizeDraft, w })
+                      else
+                        setSizeDraft({
+                          w,
+                          h: String(
+                            Math.max(1, Math.round((Number(w) * data.region.h) / data.region.w)),
+                          ),
+                        })
+                    }
                   }}
                 />
                 ×
                 <input
                   aria-label={t('高度', 'Height')}
                   value={sizeDraft.h}
-                  onChange={(e) => setSizeDraft({ ...sizeDraft, h: e.target.value })}
+                  onChange={(e) => {
+                    const h = e.target.value
+                    if (!sizeLock || !data.region?.h) {
+                      setSizeDraft({ ...sizeDraft, h })
+                      return
+                    }
+                    const next = Math.round(Number(h))
+                    setSizeDraft({
+                      h,
+                      w: Number.isFinite(next)
+                        ? String(Math.max(1, Math.round((next * data.region.w) / data.region.h)))
+                        : sizeDraft.w,
+                    })
+                  }}
                   onBlur={commitSize}
                   onKeyDown={(e) => {
                     e.stopPropagation()
@@ -1876,8 +1920,31 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                       e.preventDefault()
                       commitSize()
                     } else if (e.key === 'Escape') setSizeEdit(false)
+                    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      const step = (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1)
+                      const h = String(Math.max(1, Math.round(Number(sizeDraft.h) || 1) + step))
+                      if (!sizeLock || !data.region?.h) setSizeDraft({ ...sizeDraft, h })
+                      else
+                        setSizeDraft({
+                          h,
+                          w: String(
+                            Math.max(1, Math.round((Number(h) * data.region.w) / data.region.h)),
+                          ),
+                        })
+                    }
                   }}
                 />
+                <button
+                  type="button"
+                  aria-pressed={sizeLock}
+                  aria-label={t('锁定比例', 'Lock aspect ratio')}
+                  title={t('锁定比例', 'Lock aspect ratio')}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSizeLock((value) => !value)}
+                >
+                  {sizeLock ? t('锁定', 'Locked') : t('自由', 'Free')}
+                </button>
                 　@{+sx.toFixed(2)}x
               </span>
             ) : (
@@ -2268,6 +2335,25 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             />
             {t('显示指针', 'Show pointer')}
           </label>
+          {prefs.cursor && (
+            <label>
+              {t('指针样式', 'Pointer style')}
+              <select
+                value={prefs.cursorStyle}
+                aria-label={t('指针样式', 'Pointer style')}
+                onChange={(e) =>
+                  setPrefs({
+                    ...prefs,
+                    cursorStyle: e.target.value as RecordPrefs['cursorStyle'],
+                  })
+                }
+              >
+                <option value="system">{t('系统', 'System')}</option>
+                <option value="ring">{t('圆环', 'Ring')}</option>
+                <option value="arrow">{t('箭头', 'Arrow')}</option>
+              </select>
+            </label>
+          )}
           <label>
             <input
               type="checkbox"
@@ -2308,6 +2394,21 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             />
             {t('显示快捷键', 'Show shortcuts')}
           </label>
+          {prefs.keys && (
+            <label>
+              {t('快捷键位置', 'Shortcut position')}
+              <select
+                value={prefs.keyPos}
+                aria-label={t('快捷键位置', 'Shortcut position')}
+                onChange={(e) =>
+                  setPrefs({ ...prefs, keyPos: e.target.value === 'top' ? 'top' : 'bottom' })
+                }
+              >
+                <option value="bottom">{t('底部', 'Bottom')}</option>
+                <option value="top">{t('顶部', 'Top')}</option>
+              </select>
+            </label>
+          )}
           <label>
             <input
               type="checkbox"
@@ -2323,6 +2424,18 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               onChange={(e) => setPrefs({ ...prefs, preview: e.target.checked })}
             />
             {t('保存后预览', 'Preview after save')}
+          </label>
+          <label>
+            {t('成片尺寸', 'Output size')}
+            <select
+              value={prefs.scale}
+              aria-label={t('成片尺寸', 'Output size')}
+              onChange={(e) => setPrefs({ ...prefs, scale: Number(e.target.value) })}
+            >
+              <option value={100}>{t('原始', 'Original')}</option>
+              <option value={75}>75%</option>
+              <option value={50}>50%</option>
+            </select>
           </label>
           {prefs.format === 'mp4' && (
             <>
@@ -2341,18 +2454,6 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                   onChange={(e) => setPrefs({ ...prefs, mic: e.target.checked })}
                 />
                 {t('麦克风', 'Microphone')}
-              </label>
-              <label>
-                {t('成片尺寸', 'Output size')}
-                <select
-                  value={prefs.scale}
-                  aria-label={t('成片尺寸', 'Output size')}
-                  onChange={(e) => setPrefs({ ...prefs, scale: Number(e.target.value) })}
-                >
-                  <option value={100}>{t('原始', 'Original')}</option>
-                  <option value={75}>75%</option>
-                  <option value={50}>50%</option>
-                </select>
               </label>
               <label>
                 {t('画质', 'Quality')}
@@ -2470,16 +2571,15 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         >
           {hint.items.map((item) => (
             <button
-              key={item}
+              key={(item.open ? 'open:' : 'copy:') + item.value}
               type="button"
               onClick={() =>
-                void native
-                  .copyText(item)
-                  .then(() => setNotice(t('已复制', 'Copied')))
+                void (item.open ? native.openLink(item.value) : native.copyText(item.value))
+                  .then(() => setNotice(item.open ? t('已打开链接', 'Link opened') : t('已复制', 'Copied')))
                   .catch((e) => setError(errorText(e)))
               }
             >
-              {item}
+              {item.open ? t('打开 ', 'Open ') + item.value : item.label}
             </button>
           ))}
         </div>

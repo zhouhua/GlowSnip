@@ -105,6 +105,9 @@ export function Library(props: Props) {
   const [failure, setFailure] = useState('')
   const [draft, setDraft] = useState<Draft>()
   const [texts, setTexts] = useState<string | null>(null)
+  const [noted, setNoted] = useState(() => localStorage.historyNoted === '1')
+  const dragFrom = useRef<{ id: number; x: number; y: number } | null>(null)
+  const dragged = useRef(false)
   const pending = useRef(false)
   const serial = useRef(0)
   const search = useRef<HTMLInputElement>(null)
@@ -917,7 +920,30 @@ export function Library(props: Props) {
                             : ''
                         }
                         onFocus={() => setSelected(item.id)}
-                        onClick={() => (batch ? toggleItem(item.id) : setSelected(item.id))}
+                        onClick={() => {
+                          if (dragged.current) {
+                            dragged.current = false
+                            return
+                          }
+                          batch ? toggleItem(item.id) : setSelected(item.id)
+                        }}
+                        onPointerDown={(e) => {
+                          if (batch || e.button !== 0) return
+                          dragFrom.current = { id: item.id, x: e.clientX, y: e.clientY }
+                          dragged.current = false
+                        }}
+                        onPointerMove={(e) => {
+                          const start = dragFrom.current
+                          if (!start || dragged.current) return
+                          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 8) return
+                          dragged.current = true
+                          void native.historyDrag(start.id).catch((err) => {
+                            if (String(err) !== 'denied') setFailure(errorText(err))
+                          })
+                        }}
+                        onPointerUp={() => {
+                          dragFrom.current = null
+                        }}
                         onDoubleClick={() => !batch && edit(item)}
                         onKeyDown={(e) => {
                           if (batch && ['Enter', ' '].includes(e.key)) {
@@ -971,6 +997,33 @@ export function Library(props: Props) {
         </div>
       )}
       {props.children}
+      {browsing && loaded && !noted && (
+        <Modal
+          close={() => {
+            localStorage.historyNoted = '1'
+            setNoted(true)
+          }}
+        >
+          <h2>{t('历史与隐私', 'History and privacy')}</h2>
+          <p>
+            {t(
+              '完成截图时，马赛克、模糊和实色遮挡会合并进画面。之后无法从历史、缩略图或贴图还原遮挡前的内容。打码前已经保存或发出的副本不会自动改变。',
+              'When a capture finishes, mosaic, blur and solid covers are merged into the image. History, thumbnails and pins cannot restore the covered content. Copies saved or sent before covering are not changed automatically.',
+            )}
+          </p>
+          <footer>
+            <button
+              className="primary"
+              onClick={() => {
+                localStorage.historyNoted = '1'
+                setNoted(true)
+              }}
+            >
+              {t('知道了', 'Got it')}
+            </button>
+          </footer>
+        </Modal>
+      )}
       {texts !== null && (
         <Modal close={() => setTexts(null)}>
           <h2>{t('识别文字', 'Recognized text')}</h2>

@@ -6,6 +6,7 @@ mod ax;
 mod autostart;
 mod barcode;
 mod color;
+mod dragout;
 mod history;
 mod http;
 mod layout;
@@ -397,6 +398,52 @@ fn copy_text(text: String) -> Result<()> {
     }
     let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
     cb.set_text(text).map_err(|_| "copy")
+}
+
+#[tauri::command]
+fn open_link(url: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let url = url.trim();
+    if url.len() > 2048
+        || url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return Err("link");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/open")
+            .args(["--", url])
+            .status()
+            .map_err(|_| "link")?;
+        if !status.success() {
+            return Err("link");
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = std::ffi::OsStr::new(url)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize <= 32 {
+            return Err("link");
+        }
+    }
+    Ok(())
 }
 fn copy_image(out: &image::RgbaImage) -> Result<()> {
     let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
@@ -1884,7 +1931,7 @@ fn record_worker(
         spec.origin,
         spec.window,
         spec.region,
-        spec.cursor,
+        spec.cursor && spec.cursor_style == 0 && cfg!(target_os = "macos"),
     ) {
         Ok(live) => live,
         Err(err) => {
@@ -2011,6 +2058,7 @@ fn record_worker(
             || spec.trail
             || spec.keys
             || spec.inset
+            || (spec.cursor && (spec.cursor_style != 0 || cfg!(windows)))
         {
             if let Some(mut image) =
                 image::RgbaImage::from_raw(width, height, std::mem::take(&mut buffer))
@@ -2100,7 +2148,14 @@ fn record_worker(
                             combo_at = clock.elapsed();
                         }
                         if !combo.is_empty() && clock.elapsed().saturating_sub(combo_at) <= 900 {
-                            record::stamp(&mut image, &combo);
+                            record::stamp_at(&mut image, &combo, spec.key_top);
+                        }
+                    }
+                    if spec.cursor && (spec.cursor_style != 0 || cfg!(windows)) {
+                        if spec.cursor_style == 1 {
+                            record::cursor_ring(&mut image, pointer.x, pointer.y);
+                        } else {
+                            record::cursor_arrow(&mut image, pointer.x, pointer.y);
                         }
                     }
                     if spec.inset {
@@ -2115,7 +2170,7 @@ fn record_worker(
                         combo_at = clock.elapsed();
                     }
                     if !combo.is_empty() && clock.elapsed().saturating_sub(combo_at) <= 900 {
-                        record::stamp(&mut image, &combo);
+                        record::stamp_at(&mut image, &combo, spec.key_top);
                     }
                 }
                 buffer = image.into_raw();
@@ -2164,11 +2219,13 @@ struct RecSpec {
     origin: (i32, i32),
     window: u32,
     cursor: bool,
+    cursor_style: u8,
     zoom: f64,
     clicks: bool,
     spotlight: bool,
     trail: bool,
     keys: bool,
+    key_top: bool,
     inset: bool,
     system: bool,
     mic: bool,
@@ -2184,12 +2241,14 @@ struct RecSpec {
 #[derive(serde::Deserialize)]
 struct RecordStart {
     cursor: bool,
+    cursor_style: Option<String>,
     format: String,
     zoom: Option<f64>,
     clicks: Option<bool>,
     spotlight: Option<bool>,
     trail: Option<bool>,
     keys: Option<bool>,
+    key_pos: Option<String>,
     inset: Option<bool>,
     system: Option<bool>,
     mic: Option<bool>,
@@ -2206,6 +2265,17 @@ fn record_start(
     state: State<Desktop>,
 ) -> Result<String> {
     let cursor = opts.cursor;
+    let cursor_style = match opts.cursor_style.as_deref() {
+        Some("ring") => 1,
+        Some("arrow") => 2,
+        Some("system") | None => 0,
+        _ => return Err("record"),
+    };
+    let key_top = match opts.key_pos.as_deref() {
+        Some("top") => true,
+        Some("bottom") | None => false,
+        _ => return Err("record"),
+    };
     let format = opts.format;
     let zoom = opts.zoom;
     let clicks = opts.clicks;
@@ -2280,11 +2350,13 @@ fn record_start(
         origin,
         window: window_id,
         cursor,
+        cursor_style,
         zoom,
         clicks: clicks.unwrap_or(false),
         spotlight,
         trail,
         keys,
+        key_top,
         inset,
         system,
         mic,
@@ -2905,6 +2977,7 @@ fn main() {
             history::history,
             history::history_texts,
             history::history_image,
+            history::history_drag,
             history::history_output,
             history::history_begin,
             history::history_pixels,
@@ -2936,6 +3009,7 @@ fn main() {
             autostart_get,
             autostart_set,
             copy_plain,
+            open_link,
             translate_config,
             translate_save,
             translate_select,

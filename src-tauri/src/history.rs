@@ -1,6 +1,7 @@
 //! Local capture history. A committed index references only complete, encrypted
 //! pairs. No caller supplies a path or receives the desktop capture.
 use super::*;
+use tauri::Manager;
 pub mod files;
 use crate::pin_store::{now, remove, write};
 use serde::{Deserialize, Serialize};
@@ -489,6 +490,27 @@ pub async fn history_image(window: WebviewWindow, id: u64, thumbnail: bool) -> R
         let doc = lib.load(id, 0)?;
         Ok(Response::new(session::png(&doc.render(0)?)?))
     })
+}
+#[tauri::command]
+pub async fn history_drag(window: WebviewWindow, id: u64) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let png = with(window.app_handle(), |lib| {
+        let doc = lib.load(id, 0)?;
+        session::png(&doc.render(0)?)
+    })?;
+    let dir = window
+        .app_handle()
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "storage")?
+        .join("drag");
+    fs::create_dir_all(&dir).map_err(|_| "storage")?;
+    let path = dir.join(format!("{id}.png"));
+    fs::write(&path, png).map_err(|_| "storage")?;
+    crate::dragout::start(&window, &path)
 }
 
 #[derive(Deserialize)]

@@ -576,6 +576,13 @@ html.ink #root {
   color: white;
   text-align: center;
 }
+.tag.size-edit button {
+  border: 0;
+  border-radius: 4px;
+  background: #ffffff22;
+  color: white;
+  padding: 0 6px;
+}
 .scroll-sheet {
   position: absolute;
   z-index: 6;
