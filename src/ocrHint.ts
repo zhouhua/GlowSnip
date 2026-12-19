@@ -3,7 +3,7 @@ import { looksLikeFormula, toLatex } from './ocrFormula'
 import { tableGrid, toCsv } from './ocrTable'
 import { findTokens } from './ocrText'
 
-export type HintItem = { label: string; value: string; open?: boolean }
+export type HintItem = { label: string; value: string; open?: boolean; path?: boolean }
 
 export function looksLikeCode(text: string) {
   const value = text.trim()
@@ -28,6 +28,7 @@ export function hoverItems(
   for (const token of findTokens(line.text)) {
     add({ label: token.value, value: token.value })
     if (token.kind === 'url') add({ label: token.value, value: token.value, open: true })
+    if (token.kind === 'path') add({ label: token.value, value: token.value, open: true, path: true })
   }
   for (const code of codes) {
     if (

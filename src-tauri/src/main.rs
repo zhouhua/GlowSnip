@@ -90,6 +90,7 @@ struct Desktop {
     source_app: Mutex<String>,
     intent: Mutex<String>,
     ink_size: Mutex<(u32, u32)>,
+    capture_ai: Mutex<Vec<u64>>,
 }
 struct RecJob {
     tx: std::sync::mpsc::Sender<RecCmd>,
@@ -190,8 +191,9 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
         }
         *slot = Some(group);
     }
-    for id in ids {
-        if let Err(e) = create_overlay(app, id, picker) {
+    let _ = state.take_ai();
+    for id in &ids {
+        if let Err(e) = create_overlay(app, *id, picker) {
             if let Some(peers) = state.release(first, false) {
                 screens::close(app, peers)
             }
@@ -207,7 +209,30 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
             let _ = handle.emit_to("main", "failure", "window");
         }
     });
+    if !cfg!(feature = "smoke-test") {
+        let handle = app.clone();
+        let scan = ids.clone();
+        std::thread::spawn(move || enrich_contents(&handle, scan));
+    }
     Ok(())
+}
+
+fn enrich_contents(app: &AppHandle, ids: Vec<u64>) {
+    for id in ids {
+        let Some((image, width, height)) = app.state::<Desktop>().frozen(id) else {
+            continue;
+        };
+        let Ok(lines) = ocr::recognize(&image) else {
+            continue;
+        };
+        let extra = layout::from_ocr(&lines, width, height);
+        if extra.is_empty() {
+            continue;
+        }
+        if app.state::<Desktop>().merge_contents(id, extra) {
+            let _ = app.emit_to(format!("capture-{id}"), "contents-ready", ());
+        }
+    }
 }
 
 fn create_overlay(app: &AppHandle, id: u64, picker: bool) -> Result<()> {
@@ -445,6 +470,103 @@ fn open_link(url: String) -> Result<()> {
     }
     Ok(())
 }
+
+fn local_path(raw: &str) -> Result<std::path::PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return Err("path");
+    }
+    let mut text = if let Some(rest) = raw.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        percent_decode(rest).ok_or("path")?
+    } else {
+        raw.to_string()
+    };
+    if let Some(rest) = text.strip_prefix("~/") {
+        let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map_err(|_| "path")?;
+        text = std::path::PathBuf::from(home)
+            .join(rest)
+            .to_string_lossy()
+            .into_owned();
+    }
+    #[cfg(windows)]
+    if text.len() >= 3 && text.as_bytes()[0] == b'/' && text.as_bytes()[2] == b':' {
+        text.remove(0);
+    }
+    let path = std::path::PathBuf::from(&text);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err("path");
+    }
+    Ok(path)
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = input.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dest = local_path(&path)?;
+    if !dest.exists() {
+        return Err("path");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg("--")
+            .arg(&dest)
+            .status()
+            .map_err(|_| "path")?;
+        if !status.success() {
+            return Err("path");
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dest
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize <= 32 {
+            return Err("path");
+        }
+    }
+    Ok(())
+}
+
 fn copy_image(out: &image::RgbaImage) -> Result<()> {
     let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
     cb.set_image(arboard::ImageData {
@@ -514,7 +636,9 @@ async fn export(
             return Err("dismissed");
         }
         let doc = state.access(window.label(), id, |a| pin::snapshot(&a.data, revision))?;
-        remember_history(window.app_handle(), doc, history::Kind::Copy);
+        let sessions = state.take_ai();
+        let history = remember_history(window.app_handle(), doc, history::Kind::Copy);
+        link_ai(window.app_handle(), &sessions, history);
         return smoke::verify(&window, id, &state, out);
     }
     if save {
@@ -542,8 +666,9 @@ async fn export(
     }
     let doc = state.access(window.label(), id, |a| pin::snapshot(&a.data, revision))?;
     let app = window.app_handle().clone();
+    let sessions = state.take_ai();
     finish(&window, id, &state, restore)?;
-    remember_history(
+    let history = remember_history(
         &app,
         doc,
         if save {
@@ -552,6 +677,7 @@ async fn export(
             history::Kind::Copy
         },
     );
+    link_ai(&app, &sessions, history);
     Ok(())
 }
 #[tauri::command]
@@ -600,7 +726,7 @@ async fn scan_codes(
 fn smoke_mode() -> bool {
     cfg!(feature = "smoke-test")
 }
-fn remember_history(app: &AppHandle, doc: Session, kind: history::Kind) {
+fn remember_history(app: &AppHandle, doc: Session, kind: history::Kind) -> u64 {
     let source = app
         .state::<Desktop>()
         .source_app
@@ -609,9 +735,17 @@ fn remember_history(app: &AppHandle, doc: Session, kind: history::Kind) {
         .map(|value| value.clone())
         .unwrap_or_default();
     if history::excluded(app, &source) {
+        return 0;
+    }
+    history::completed(app, doc, kind, &source)
+}
+fn link_ai(app: &AppHandle, sessions: &[u64], history: u64) {
+    if history == 0 || sessions.is_empty() {
         return;
     }
-    history::completed(app, doc, kind, &source);
+    if let Ok(dir) = ai_dir(app) {
+        let _ = ai::attach_history(&dir, sessions, history);
+    }
 }
 fn autostart_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
     app.path().app_data_dir().map_err(|_| "storage")
@@ -1445,6 +1579,11 @@ async fn ai_ask(window: WebviewWindow, ask: AiAsk, state: State<'_, Desktop>) ->
                     title: ai::title_of(&prompt),
                     favorite: false,
                     temporary,
+                    history: if source == "draft" {
+                        history::draft_origin(&app, id).unwrap_or(0)
+                    } else {
+                        0
+                    },
                 },
             )
         }
@@ -1495,6 +1634,9 @@ async fn ai_ask(window: WebviewWindow, ask: AiAsk, state: State<'_, Desktop>) ->
     });
     meta.temporary = temporary || meta.temporary;
     let saved = ai::save_session(&dir, meta, &turns, &png)?;
+    if source == "capture" {
+        state.remember_ai(saved.id);
+    }
     Ok(AiAnswer {
         session: saved.id,
         text,
@@ -3010,6 +3152,7 @@ fn main() {
             autostart_set,
             copy_plain,
             open_link,
+            open_path,
             translate_config,
             translate_save,
             translate_select,
@@ -3301,5 +3444,23 @@ mod tests {
         assert_eq!(prefs.active, "default");
         assert_eq!(prefs.profiles.len(), 1);
         assert_eq!(prefs.url, "https://translate.example");
+    }
+
+    #[test]
+    fn local_paths_must_be_absolute_and_cannot_climb() {
+        assert!(local_path("relative/file.txt").is_err());
+        assert!(local_path("/tmp/../etc/passwd").is_err());
+        assert!(local_path("https://example.com").is_err());
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                local_path("/Users/demo/shot.png").unwrap(),
+                std::path::PathBuf::from("/Users/demo/shot.png")
+            );
+            assert_eq!(
+                local_path("file:///Users/demo/My%20Shot.png").unwrap(),
+                std::path::PathBuf::from("/Users/demo/My Shot.png")
+            );
+        }
     }
 }

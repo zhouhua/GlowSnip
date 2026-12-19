@@ -449,7 +449,10 @@ export function Library(props: Props) {
                 '导入图片 · 对勾存入历史，下载按钮另存 PNG',
                 'Imported image · Check to add to history or download as PNG',
               )
-            : t('编辑副本 · 完成后原图仍保留', 'Editing a copy · The original will be kept')}
+            : t(
+                '编辑副本 · 完成后原记录仍保留，原图内容不会被这次修改替换',
+                'Editing a copy · The original stays unchanged after this edit',
+              )}
         </div>
       </>
     )

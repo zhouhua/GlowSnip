@@ -29,3 +29,13 @@ it('lets a recognized link be opened only as an explicit action', () => {
     ]),
   )
 })
+
+it('lets a recognized path be opened only as an explicit action', () => {
+  const items = hoverItems(line('See /Users/demo/shot.png'), [line('See /Users/demo/shot.png')], [])
+  expect(items).toEqual(
+    expect.arrayContaining([
+      { label: '/Users/demo/shot.png', value: '/Users/demo/shot.png' },
+      { label: '/Users/demo/shot.png', value: '/Users/demo/shot.png', open: true, path: true },
+    ]),
+  )
+})

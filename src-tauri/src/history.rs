@@ -302,7 +302,7 @@ impl Library {
     fn update(&mut self, action: Change) -> Result<Catalog> {
         let mut next = self.catalog.clone();
         match action {
-            Change::Batch { ids, action } => files::batch(&mut next, &ids, action)?,
+            Change::Batch { ids, action, .. } => files::batch(&mut next, &ids, action)?,
 
             Change::List => {
                 self.prune(now())?;
@@ -310,7 +310,7 @@ impl Library {
                 return Ok(self.catalog.clone());
             }
             Change::Settings { policy } if policy.valid() => next.policy = policy,
-            Change::Delete { id } => {
+            Change::Delete { id, .. } => {
                 next.get(id)?;
                 next.items.retain(|e| e.id != id);
             }
@@ -402,20 +402,36 @@ pub fn keep_favorite(app: &AppHandle, doc: Session) -> Result<()> {
 pub fn excluded(app: &AppHandle, source: &str) -> bool {
     with(app, |lib| Ok(lib.catalog.policy.excludes(source))).unwrap_or(false)
 }
-pub fn completed(app: &AppHandle, doc: Session, kind: Kind, source: &str) {
-    let result = with(app, |lib| lib.insert_from(&doc, kind, now(), source).map(|_| ()));
+pub fn completed(app: &AppHandle, doc: Session, kind: Kind, source: &str) -> u64 {
+    let result = with(app, |lib| lib.insert_from(&doc, kind, now(), source));
     let _ = app.emit_to("main", "history-changed", ());
-    if let Err(e) = result {
-        let _ = app.emit_to(
-            "main",
-            "failure",
-            if e == "historyFull" {
-                e
-            } else {
-                "historyWrite"
-            },
-        );
+    match result {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = app.emit_to(
+                "main",
+                "failure",
+                if e == "historyFull" {
+                    e
+                } else {
+                    "historyWrite"
+                },
+            );
+            0
+        }
     }
+}
+pub(crate) fn draft_origin(app: &AppHandle, id: u64) -> Option<u64> {
+    with(app, |lib| {
+        let (origin, _) = lib
+            .draft
+            .as_ref()
+            .filter(|(_, doc)| doc.id == id)
+            .ok_or("stale")?;
+        Ok(*origin)
+    })
+    .ok()
+    .flatten()
 }
 pub fn cleanup(app: &AppHandle) {
     std::thread::spawn({
@@ -441,18 +457,47 @@ pub fn cleanup(app: &AppHandle) {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Change {
-    Batch { ids: Vec<u64>, action: files::Batch },
+    Batch {
+        ids: Vec<u64>,
+        action: files::Batch,
+        #[serde(default)]
+        drop_ai: bool,
+    },
     List,
     Clear,
     Settings { policy: Policy },
     Favorite { id: u64, value: bool },
-    Delete { id: u64 },
+    Delete {
+        id: u64,
+        #[serde(default)]
+        drop_ai: bool,
+    },
     Rename { id: u64, title: String },
 }
 #[tauri::command]
 pub async fn history(window: WebviewWindow, change: Change) -> Result<Catalog> {
     home(&window)?;
-    with(window.app_handle(), |lib| lib.update(change))
+    let drop = match &change {
+        Change::Delete { id, drop_ai: true } => vec![*id],
+        Change::Batch {
+            ids,
+            action: files::Batch::Delete,
+            drop_ai: true,
+        } => ids.clone(),
+        _ => Vec::new(),
+    };
+    let app = window.app_handle().clone();
+    let catalog = with(&app, |lib| lib.update(change))?;
+    if !drop.is_empty() {
+        if let Ok(dir) = crate::ai::store_dir(&app) {
+            for id in drop {
+                if catalog.get(id).is_err() {
+                    let _ = crate::ai::delete_history(&dir, id);
+                }
+            }
+        }
+    }
+    Ok(catalog)
 }
 #[derive(serde::Serialize)]
 pub struct HistoryText {
@@ -833,7 +878,7 @@ mod tests {
         let mut lib = Library::open(tmp.0.clone()).unwrap();
         lib.insert(&safe_doc(), Kind::Copy, now()).unwrap();
         assert_eq!(lib.catalog.items.len(), 1);
-        lib.update(Change::Delete { id }).unwrap();
+        lib.update(Change::Delete { id, drop_ai: false }).unwrap();
         assert!(lib.catalog.items.is_empty());
         assert_eq!(fs::read(other).unwrap(), b"fixture");
     }
@@ -865,7 +910,7 @@ mod tests {
         assert!(lib.catalog.items[0].ocr_ready);
         assert_ne!(lib.catalog.items[0].ocr, secret);
         let mut lib = lib;
-        lib.update(Change::Delete { id }).unwrap();
+        lib.update(Change::Delete { id, drop_ai: false }).unwrap();
         assert!(lib.catalog.items.is_empty());
         assert!(!lib.file(id, "image").exists() && !lib.file(id, "thumb").exists());
         let leftover = tmp.0.join(format!("{id}.ocr"));

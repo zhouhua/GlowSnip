@@ -1,5 +1,5 @@
 //! Content blocks on a frozen frame. Geometry only; no pixels leave this module.
-use crate::session::Region;
+use crate::{ocr::Line, session::Region};
 use image::RgbaImage;
 
 const MAX_SIDE: u32 = 240;
@@ -41,6 +41,92 @@ pub fn regions(image: &RgbaImage) -> Vec<Region> {
         .filter_map(|r| scale_up(r, dw, dh, width, height))
         .filter(|r| r.inside(width, height) && r.w >= MIN_SIDE && r.h >= MIN_SIDE)
         .collect()
+}
+
+pub fn from_ocr(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
+    let mut out = paragraphs(lines, width, height);
+    out.extend(tables(lines, width, height));
+    out.retain(|r| r.inside(width, height) && r.w >= MIN_SIDE && r.h >= MIN_SIDE);
+    out.sort_by_key(|r| r.w * r.h);
+    out.dedup_by(|a, b| same(*a, *b));
+    out.truncate(MAX_REGIONS);
+    out
+}
+
+fn paragraphs(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered = lines.to_vec();
+    ordered.sort_by_key(|line| (line.y, line.x));
+    let mut heights: Vec<u32> = ordered.iter().map(|line| line.h.max(1)).collect();
+    heights.sort_unstable();
+    let median = heights[heights.len() / 2];
+    let mut groups: Vec<Vec<&Line>> = Vec::new();
+    for line in &ordered {
+        if let Some(group) = groups.last_mut() {
+            let prev = group[group.len() - 1];
+            let gap = line.y.saturating_sub(prev.y + prev.h);
+            let overlap = line.x < prev.x + prev.w && prev.x < line.x + line.w;
+            if gap <= median.saturating_mul(4) / 5 && overlap {
+                group.push(line);
+                continue;
+            }
+        }
+        groups.push(vec![line]);
+    }
+    groups
+        .into_iter()
+        .filter(|group| group.len() >= 2)
+        .filter_map(|group| bound_lines(&group, width, height))
+        .collect()
+}
+
+fn tables(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
+    if lines.len() < 4 {
+        return Vec::new();
+    }
+    let mut ordered = lines.to_vec();
+    ordered.sort_by_key(|line| (line.y, line.x));
+    let mut heights: Vec<u32> = ordered.iter().map(|line| line.h.max(1)).collect();
+    heights.sort_unstable();
+    let median = heights[heights.len() / 2];
+    let mut rows: Vec<Vec<&Line>> = Vec::new();
+    for line in &ordered {
+        if let Some(row) = rows.last_mut() {
+            if line.y.abs_diff(row[0].y) <= median * 3 / 5 {
+                row.push(line);
+                continue;
+            }
+        }
+        rows.push(vec![line]);
+    }
+    if rows.len() < 2 || rows.iter().filter(|row| row.len() >= 2).count() < 2 {
+        return Vec::new();
+    }
+    let flat: Vec<&Line> = rows.into_iter().flatten().collect();
+    bound_lines(&flat, width, height).into_iter().collect()
+}
+
+fn bound_lines(lines: &[&Line], width: u32, height: u32) -> Option<Region> {
+    let mut x0 = width;
+    let mut y0 = height;
+    let mut x1 = 0;
+    let mut y1 = 0;
+    for line in lines {
+        x0 = x0.min(line.x);
+        y0 = y0.min(line.y);
+        x1 = x1.max(line.x.saturating_add(line.w));
+        y1 = y1.max(line.y.saturating_add(line.h));
+    }
+    let pad = 4;
+    let x = x0.saturating_sub(pad);
+    let y = y0.saturating_sub(pad);
+    let right = x1.saturating_add(pad).min(width);
+    let bottom = y1.saturating_add(pad).min(height);
+    let w = right.saturating_sub(x);
+    let h = bottom.saturating_sub(y);
+    (w > 0 && h > 0).then_some(Region { x, y, w, h })
 }
 
 fn same(a: Region, b: Region) -> bool {
@@ -247,5 +333,44 @@ mod tests {
         let found = regions(&image);
         assert!(covers(&found, 40, 36, 48, 32), "{found:?}");
         assert!(found.iter().all(|r| r.inside(160, 120)));
+    }
+
+    fn line(text: &str, x: u32, y: u32, w: u32, h: u32) -> crate::ocr::Line {
+        crate::ocr::Line {
+            text: text.into(),
+            x,
+            y,
+            w,
+            h,
+            words: vec![],
+        }
+    }
+
+    #[test]
+    fn stacked_lines_become_a_paragraph_box() {
+        let found = from_ocr(
+            &[
+                line("Capture the", 20, 20, 80, 16),
+                line("screen now", 22, 40, 78, 16),
+            ],
+            200,
+            120,
+        );
+        assert!(covers(&found, 20, 20, 80, 36), "{found:?}");
+    }
+
+    #[test]
+    fn aligned_cells_become_a_table_box() {
+        let found = from_ocr(
+            &[
+                line("Name", 10, 10, 40, 16),
+                line("Size", 80, 12, 36, 16),
+                line("Glow", 12, 36, 40, 16),
+                line("12", 82, 38, 20, 16),
+            ],
+            200,
+            120,
+        );
+        assert!(covers(&found, 10, 10, 106, 44), "{found:?}");
     }
 }

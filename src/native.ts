@@ -101,6 +101,7 @@ export type AiSession = {
   title: string
   favorite: boolean
   temporary: boolean
+  history?: number
 }
 export type AiTurn = { role: 'user' | 'assistant'; text: string }
 export type HistoryEntry = {
@@ -145,12 +146,12 @@ export type PinControl =
   | 'restore'
 export type Batch = { type: 'star' | 'delete' } | { type: 'add' | 'remove'; tag: string }
 export type Change =
-  | { op: 'batch'; ids: number[]; action: Batch }
+  | { op: 'batch'; ids: number[]; action: Batch; dropAi?: boolean }
   | { op: 'list' | 'clear' }
   | { op: 'settings'; policy: Policy }
   | { op: 'favorite'; id: number; value: boolean }
   | { op: 'rename'; id: number; title: string }
-  | { op: 'delete'; id: number }
+  | { op: 'delete'; id: number; dropAi?: boolean }
 export const native = {
   onPins: (fn: () => void) => listen('pins-changed', fn),
   pins: () => invoke<PinCard[]>('pin_list'),
@@ -173,6 +174,8 @@ export const native = {
     invoke<ArrayBuffer>('history_image', { id, thumbnail }),
   historyDrag: (id: number) => invoke<void>('history_drag', { id }),
   openLink: (url: string) => invoke<void>('open_link', { url }),
+  openPath: (path: string) => invoke<void>('open_path', { path }),
+  onContents: (fn: () => void) => listen('contents-ready', fn),
   historyOutput: (id: number, action: 'copy' | 'save' | 'pin') =>
     invoke<void>('history_output', { id, action }),
   historyBegin: (id: number) => invoke<{ id: number; edit: Edit }>('history_begin', { id }),

@@ -540,6 +540,26 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     ready().catch(() => (pin ? pin.finish() : native.loadFailed(id)))
     return () => window.removeEventListener('resize', measure)
   }, [id])
+  useEffect(() => {
+    if (pin) return
+    let stop: (() => void) | undefined
+    let dead = false
+    const refresh = () => {
+      if (dead || data.region) return
+      void native.meta(id).then((details) => {
+        if (!dead && !data.region) setMeta(details)
+      })
+    }
+    void native.onContents(refresh).then((fn) => {
+      if (dead) fn()
+      else stop = fn
+    })
+    refresh()
+    return () => {
+      dead = true
+      stop?.()
+    }
+  }, [id, pin, data.region])
 
   const pendingMask = isMask(drag?.mark?.tool) ? drag?.mark : undefined
   const pendingIndex = pendingMask ? drag?.editing?.index : undefined
@@ -2574,8 +2594,22 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               key={(item.open ? 'open:' : 'copy:') + item.value}
               type="button"
               onClick={() =>
-                void (item.open ? native.openLink(item.value) : native.copyText(item.value))
-                  .then(() => setNotice(item.open ? t('已打开链接', 'Link opened') : t('已复制', 'Copied')))
+                void (
+                  item.open
+                    ? item.path
+                      ? native.openPath(item.value)
+                      : native.openLink(item.value)
+                    : native.copyText(item.value)
+                )
+                  .then(() =>
+                    setNotice(
+                      item.open
+                        ? item.path
+                          ? t('已打开路径', 'Path opened')
+                          : t('已打开链接', 'Link opened')
+                        : t('已复制', 'Copied'),
+                    ),
+                  )
                   .catch((e) => setError(errorText(e)))
               }
             >

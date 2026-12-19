@@ -106,7 +106,9 @@ export function Confirm({
   accept: (change: Change) => void
 }) {
   const [title, setTitle] = useState('item' in prompt ? titleOf(prompt.item) : '')
+  const [dropAi, setDropAi] = useState(false)
   const rename = prompt.op === 'rename'
+  const dropping = prompt.op === 'delete' || prompt.op === 'bulk'
   const copy = {
     bulk: [
       t('批量删除普通记录？', 'Delete selected captures?'),
@@ -122,15 +124,15 @@ export function Confirm({
     clear: [
       t('清空普通历史？', 'Clear history?'),
       t(
-        '将删除所有未收藏的历史记录。收藏、贴图和另存的文件会保留。',
-        'Deletes all non-favorites. Pins, favorites and saved files stay intact.',
+        '将删除所有未收藏的历史记录。收藏、贴图、另存的文件和 AI 会话会保留。',
+        'Deletes all non-favorites. Pins, favorites, saved files and AI sessions stay intact.',
       ),
     ],
     delete: [
       t('删除这张截图？', 'Delete this screenshot?'),
       t(
-        '此操作无法撤销。独立贴图和另存的文件会保留。',
-        'This cannot be undone. Pins and saved files stay intact.',
+        '此操作无法撤销。独立贴图、另存的文件和未勾选的 AI 会话会保留。',
+        'This cannot be undone. Pins, saved files and unchecked AI sessions stay intact.',
       ),
     ],
     rename: [t('重命名', 'Rename'), t('标题仅保存在本机。', 'Titles stay on this device.')],
@@ -156,7 +158,7 @@ export function Confirm({
           e.preventDefault()
           switch (prompt.op) {
             case 'bulk':
-              accept({ op: 'batch', ids: prompt.ids, action: { type: 'delete' } })
+              accept({ op: 'batch', ids: prompt.ids, action: { type: 'delete' }, dropAi })
               break
             case 'clear':
               accept(prompt)
@@ -165,7 +167,7 @@ export function Confirm({
               accept({ op: 'rename', id: prompt.item.id, title })
               break
             case 'delete':
-              accept({ op: 'delete', id: prompt.item.id })
+              accept({ op: 'delete', id: prompt.item.id, dropAi })
               break
             case 'policy':
               accept({ op: 'settings', policy: prompt.policy })
@@ -187,6 +189,16 @@ export function Confirm({
             autoFocus
             onFocus={(e) => e.target.select()}
           />
+        )}
+        {dropping && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={dropAi}
+              onChange={(e) => setDropAi(e.target.checked)}
+            />
+            {t('同时删除关联的 AI 会话', 'Also delete related AI sessions')}
+          </label>
         )}
         <footer>
           <button type="button" onClick={close}>

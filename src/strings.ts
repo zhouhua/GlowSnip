@@ -98,6 +98,8 @@ export const errorText = (err: unknown) => {
       return t('无法拖出这张截图。', 'Cannot drag this capture out.')
     case 'link':
       return t('无法打开这个链接。', 'Cannot open this link.')
+    case 'path':
+      return t('无法打开这个路径。', 'Cannot open this path.')
     case 'microphone':
       return t(
         '请在系统设置的「隐私与安全性 → 麦克风」允许 GlowSnip，才能录制麦克风。',

@@ -101,6 +101,8 @@ pub struct SessionMeta {
     pub title: String,
     pub favorite: bool,
     pub temporary: bool,
+    #[serde(default)]
+    pub history: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -480,6 +482,82 @@ pub fn delete(dir: &Path, id: u64) -> Result<()> {
     Ok(())
 }
 
+pub fn store_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "storage")?
+        .join("ai-v1");
+    fs::create_dir_all(&dir).map_err(|_| "storage")?;
+    Ok(dir)
+}
+
+pub fn attach_history(dir: &Path, ids: &[u64], history: u64) -> Result<()> {
+    if history == 0 {
+        return Ok(());
+    }
+    let mut index = load_index(dir)?;
+    let mut dirty = false;
+    for id in ids {
+        let Ok((mut meta, turns, _)) = load(dir, *id) else {
+            continue;
+        };
+        if meta.history == 0 {
+            meta.history = history;
+            write_sealed(
+                &record_path(dir, *id),
+                &serde_json::to_vec(&Record {
+                    meta: meta.clone(),
+                    turns,
+                })
+                .map_err(|_| "storage")?,
+            )?;
+            if let Some(item) = index.items.iter_mut().find(|item| item.id == *id) {
+                item.history = history;
+                dirty = true;
+            }
+        }
+    }
+    if dirty {
+        save_index(dir, &index)?;
+    }
+    Ok(())
+}
+
+pub fn delete_history(dir: &Path, history: u64) -> Result<()> {
+    if history == 0 {
+        return Ok(());
+    }
+    let ids: Vec<u64> = load_index(dir)?
+        .items
+        .iter()
+        .filter(|item| item.history == history)
+        .map(|item| item.id)
+        .collect();
+    for id in ids {
+        delete(dir, id)?;
+    }
+    // Temporary sessions are omitted from the index but still occupy files.
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().and_then(|value| value.strip_suffix(".json")) else {
+                continue;
+            };
+            let Ok(id) = stem.parse::<u64>() else {
+                continue;
+            };
+            if let Ok((meta, _, _)) = load(dir, id) {
+                if meta.history == history {
+                    let _ = delete(dir, id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn markdown(meta: &SessionMeta, turns: &[Turn]) -> String {
     let mut out = format!("# {}\n\n", meta.title);
     for turn in turns {
@@ -583,6 +661,7 @@ mod tests {
                 title: title_of("总结画面"),
                 favorite: false,
                 temporary: false,
+                history: 0,
             },
             &[Turn {
                 role: "user".into(),
@@ -607,6 +686,7 @@ mod tests {
                 title: "临时".into(),
                 favorite: false,
                 temporary: true,
+                history: 0,
             },
             &[],
             png,
@@ -614,6 +694,10 @@ mod tests {
         .unwrap();
         assert_eq!(list(&dir, "").unwrap().len(), 1);
         assert_eq!(list(&dir, "总结").unwrap().len(), 1);
+        attach_history(&dir, &[saved.id], 42).unwrap();
+        assert_eq!(load(&dir, saved.id).unwrap().0.history, 42);
+        delete_history(&dir, 42).unwrap();
+        assert!(list(&dir, "").unwrap().is_empty());
         delete(&dir, saved.id).unwrap();
         assert!(list(&dir, "").unwrap().is_empty());
         let _ = AtomicBool::new(false);

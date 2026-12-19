@@ -73,6 +73,42 @@ impl Desktop {
             screens.items[0].data.apply(revision, action)
         })
     }
+    pub fn frozen(&self, id: u64) -> Option<(image::RgbaImage, u32, u32)> {
+        let current = self.current.lock().ok()?;
+        let group = current.as_ref()?;
+        let active = group.items.iter().find(|item| item.data.id == id)?;
+        Some((
+            active.data.image.clone(),
+            active.meta.width,
+            active.meta.height,
+        ))
+    }
+    pub fn merge_contents(&self, id: u64, extra: Vec<Region>) -> bool {
+        let Ok(mut current) = self.current.lock() else {
+            return false;
+        };
+        let Some(group) = current.as_mut() else {
+            return false;
+        };
+        let Some(active) = group.items.iter_mut().find(|item| item.data.id == id) else {
+            return false;
+        };
+        active.meta.contents = ax::merge(std::mem::take(&mut active.meta.contents), extra);
+        true
+    }
+    pub fn take_ai(&self) -> Vec<u64> {
+        self.capture_ai
+            .lock()
+            .map(|mut ids| std::mem::take(&mut *ids))
+            .unwrap_or_default()
+    }
+    pub fn remember_ai(&self, id: u64) {
+        if let Ok(mut ids) = self.capture_ai.lock() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
     pub fn release(&self, id: u64, loading_only: bool) -> Option<Vec<u64>> {
         let mut slot = self.current.lock().ok()?;
         let group = slot.as_ref()?;

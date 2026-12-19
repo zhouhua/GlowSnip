@@ -472,6 +472,18 @@
   width: 100%;
   user-select: text;
 }
+.library-dialog label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.library-dialog label.check input {
+  width: auto;
+  height: auto;
+  padding: 0;
+}
 .picture-dialog {
   width: min(92vw, 1500px);
   max-height: 94vh;
