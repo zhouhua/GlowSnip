@@ -48,11 +48,13 @@ import {
   contains,
   fit,
   full,
+  lensView,
   move,
   position,
   region,
   resize,
   toPixel,
+  zoomLens,
   type Point,
   type Region,
 } from './geometry'
@@ -329,6 +331,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [sizeEdit, setSizeEdit] = useState(false)
   const [sizeLock, setSizeLock] = useState(true)
   const [sizeDraft, setSizeDraft] = useState({ w: '', h: '' })
+  const [lens, setLens] = useState({ zoom: 1, x: 0, y: 0 })
+  const pan = useRef<{ pointer: number; x: number; y: number; lensX: number; lensY: number } | undefined>(undefined)
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 1500)
@@ -338,9 +342,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const source = useRef<ImageData | null>(null)
   const locked = useRef(false)
   const [width, height] = size
-  const view = meta
+  const fitted = meta
     ? fit(meta, width, height, meta.source === 'screen', !!pin)
     : { x: 0, y: 0, w: 1, h: 1 }
+  const view = pin?.history ? lensView(fitted, lens.zoom, lens.x, lens.y) : fitted
   const sx = (meta?.width ?? 1) / view.w,
     sy = (meta?.height ?? 1) / view.h
   const selectedText =
@@ -1202,7 +1207,22 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     if (origin && !side && !contains(origin, p)) return
     if (!origin && meta.multi) void claimScreen()
     setFocus(editing?.index)
-    if (pin?.history && !editing && !tool) return
+    if (pin?.history && !editing && !tool) {
+      e.preventDefault()
+      pan.current = {
+        pointer: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        lensX: lens.x,
+        lensY: lens.y,
+      }
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        /* Window listeners still own this gesture. */
+      }
+      return
+    }
     if (tool === 'text' && origin && !side && !editing) {
       e.preventDefault()
       setError('')
@@ -1250,11 +1270,22 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
 
   function abortDrag() {
     active.current = undefined
+    pan.current = undefined
     setDrag(undefined)
     setDraft(undefined)
   }
 
   function update(e: PointerEvent) {
+    const moving = pan.current
+    if (moving && e.pointerId === moving.pointer) {
+      setLens((value) => ({
+        ...value,
+        x: moving.lensX + e.clientX - moving.x,
+        y: moving.lensY + e.clientY - moving.y,
+      }))
+      if (e.type === 'pointerup' || e.buttons === 0) pan.current = undefined
+      return
+    }
     const g = active.current
     if (!g || !meta || locked.current) return
     const step = movement(g, e.pointerId, e.buttons, e.type === 'pointerup')
@@ -1326,12 +1357,28 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     updateRef.current = update
   })
   useEffect(() => {
+    setLens({ zoom: 1, x: 0, y: 0 })
+  }, [id])
+  useEffect(() => {
+    if (!pin?.history) return
+    const el = canvas.current?.parentElement
+    if (!el) return
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      setLens((value) =>
+        zoomLens(fitted, value.zoom, value.x, value.y, e.clientX, e.clientY, e.deltaY < 0 ? 1.1 : 1 / 1.1),
+      )
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [pin?.history, fitted.x, fitted.y, fitted.w, fitted.h])
+  useEffect(() => {
     const pointer = (e: PointerEvent) => updateRef.current(e)
     const cancel = (e: PointerEvent) => {
-      if (active.current?.pointer === e.pointerId) abortDrag()
+      if (active.current?.pointer === e.pointerId || pan.current?.pointer === e.pointerId) abortDrag()
     }
     const blur = () => {
-      if (active.current) abortDrag()
+      if (active.current || pan.current) abortDrag()
     }
     const hidden = () => {
       if (document.hidden) blur()
@@ -1757,6 +1804,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             void output(false)
         }}
         onWheel={(e) => {
+          if (pin?.history) return
           if (data.region || !hover || drag || !meta) return
           const options = candidates(project(e.clientX, e.clientY))
           const index = options.findIndex(

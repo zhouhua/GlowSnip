@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { full, move, position, region, resize, toPixel, type Point } from '../src/geometry'
+import { fit, full, lensView, move, position, region, resize, toPixel, zoomLens, type Point } from '../src/geometry'
 
 const image = { width: 1600, height: 1200 }
 
@@ -42,4 +42,14 @@ describe('physical pixel boundaries', () => {
 it('keeps the expanded toolbar and both rows visible near the lower right corner', () => {
   const p = position({ x: 660, y: 520, w: 138, h: 55 }, 800, 600, true)
   expect(p).toEqual({ left: 228, top: 468, panelTop: -52 })
+})
+
+it('zooms a fitted history view around the pointer', () => {
+  const base = fit({ width: 400, height: 200 }, 800, 600, false, true)
+  const next = zoomLens(base, 1, 0, 0, base.x + base.w / 2, base.y + base.h / 2, 2)
+  expect(next.zoom).toBe(2)
+  const view = lensView(base, next.zoom, next.x, next.y)
+  expect(view.w).toBe(base.w * 2)
+  expect(view.x + view.w / 2).toBeCloseTo(base.x + base.w / 2)
+  expect(view.y + view.h / 2).toBeCloseTo(base.y + base.h / 2)
 })

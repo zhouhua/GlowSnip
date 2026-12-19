@@ -46,6 +46,8 @@ pub fn regions(image: &RgbaImage) -> Vec<Region> {
 pub fn from_ocr(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
     let mut out = paragraphs(lines, width, height);
     out.extend(tables(lines, width, height));
+    out.extend(codes(lines, width, height));
+    out.extend(formulas(lines, width, height));
     out.retain(|r| r.inside(width, height) && r.w >= MIN_SIDE && r.h >= MIN_SIDE);
     out.sort_by_key(|r| r.w * r.h);
     out.dedup_by(|a, b| same(*a, *b));
@@ -106,6 +108,111 @@ fn tables(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
     }
     let flat: Vec<&Line> = rows.into_iter().flatten().collect();
     bound_lines(&flat, width, height).into_iter().collect()
+}
+
+fn looks_like_code(text: &str) -> bool {
+    let value = text.trim();
+    if value.len() < 4 || value.len() > 200 {
+        return false;
+    }
+    if value.contains("://") || value.contains('@') {
+        return false;
+    }
+    value.contains('{')
+        || value.contains('}')
+        || value.contains(';')
+        || value.contains("=>")
+        || value.contains("::")
+        || [
+            "function", "const", "let", "var", "import", "return", "class", "def", "fn", "pub",
+        ]
+        .iter()
+        .any(|word| {
+            value
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(|part| part == *word)
+        })
+}
+
+fn looks_like_formula(text: &str) -> bool {
+    let value = text.trim();
+    if value.chars().count() < 3 || value.chars().count() > 240 {
+        return false;
+    }
+    if value.contains("://") || value.contains('@') {
+        return false;
+    }
+    value.contains('=')
+        || value.contains('^')
+        || value.contains('_')
+        || value.contains('×')
+        || value.contains('÷')
+        || value.contains('±')
+        || value.contains('≤')
+        || value.contains('≥')
+        || value.contains('≠')
+        || value.contains('∞')
+        || value.contains('∑')
+        || value.contains('∫')
+        || value.contains('√')
+        || value.contains("\\frac")
+        || value.chars().any(|ch| {
+            matches!(
+                ch,
+                'α' | 'β'
+                    | 'γ'
+                    | 'δ'
+                    | 'θ'
+                    | 'λ'
+                    | 'μ'
+                    | 'π'
+                    | 'σ'
+                    | 'φ'
+                    | 'ω'
+                    | 'Δ'
+                    | 'Σ'
+                    | 'Ω'
+            )
+        })
+}
+
+fn grouped(lines: &[Line], width: u32, height: u32, keep: fn(&str) -> bool) -> Vec<Region> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered: Vec<&Line> = lines.iter().filter(|line| keep(&line.text)).collect();
+    if ordered.is_empty() {
+        return Vec::new();
+    }
+    ordered.sort_by_key(|line| (line.y, line.x));
+    let mut heights: Vec<u32> = ordered.iter().map(|line| line.h.max(1)).collect();
+    heights.sort_unstable();
+    let median = heights[heights.len() / 2];
+    let mut groups: Vec<Vec<&Line>> = Vec::new();
+    for line in ordered {
+        if let Some(group) = groups.last_mut() {
+            let prev = group[group.len() - 1];
+            let gap = line.y.saturating_sub(prev.y + prev.h);
+            let overlap = line.x < prev.x + prev.w && prev.x < line.x + line.w;
+            if gap <= median.saturating_mul(4) / 5 && overlap {
+                group.push(line);
+                continue;
+            }
+        }
+        groups.push(vec![line]);
+    }
+    groups
+        .into_iter()
+        .filter_map(|group| bound_lines(&group, width, height))
+        .collect()
+}
+
+fn codes(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
+    grouped(lines, width, height, looks_like_code)
+}
+
+fn formulas(lines: &[Line], width: u32, height: u32) -> Vec<Region> {
+    grouped(lines, width, height, looks_like_formula)
 }
 
 fn bound_lines(lines: &[&Line], width: u32, height: u32) -> Option<Region> {
@@ -372,5 +479,24 @@ mod tests {
             120,
         );
         assert!(covers(&found, 10, 10, 106, 44), "{found:?}");
+    }
+
+    #[test]
+    fn code_like_lines_become_a_code_box() {
+        let found = from_ocr(
+            &[
+                line("fn main() {", 16, 18, 90, 16),
+                line("return 1;", 28, 38, 70, 16),
+            ],
+            200,
+            120,
+        );
+        assert!(covers(&found, 16, 18, 90, 36), "{found:?}");
+    }
+
+    #[test]
+    fn formula_like_lines_become_a_formula_box() {
+        let found = from_ocr(&[line("E = mc^2", 24, 30, 72, 18)], 200, 120);
+        assert!(covers(&found, 24, 30, 72, 18), "{found:?}");
     }
 }

@@ -446,12 +446,12 @@ export function Library(props: Props) {
         <div className="edit-note">
           {draft.imported
             ? t(
-                '导入图片 · 对勾存入历史，下载按钮另存 PNG',
-                'Imported image · Check to add to history or download as PNG',
+                '导入图片 · 滚轮缩放，拖动平移。对勾存入历史，下载按钮另存 PNG',
+                'Imported image · Wheel to zoom, drag to pan. Check to add to history or download as PNG',
               )
             : t(
-                '编辑副本 · 完成后原记录仍保留，原图内容不会被这次修改替换',
-                'Editing a copy · The original stays unchanged after this edit',
+                '编辑副本 · 滚轮缩放，拖动平移。完成后原记录仍保留，原图内容不会被这次修改替换',
+                'Editing a copy · Wheel to zoom, drag to pan. The original stays unchanged after this edit',
               )}
         </div>
       </>

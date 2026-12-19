@@ -27,6 +27,35 @@ export function resize(r: Region, side: string, [a, b]: Point): Region {
     h: side.includes('s') ? Math.max(1, b - y) : r.y + r.h - y,
   }
 }
+export function lensView(base: Region, zoom: number, panX: number, panY: number): Region {
+  return {
+    x: base.x + panX,
+    y: base.y + panY,
+    w: base.w * zoom,
+    h: base.h * zoom,
+  }
+}
+
+export function zoomLens(
+  base: Region,
+  zoom: number,
+  panX: number,
+  panY: number,
+  cx: number,
+  cy: number,
+  factor: number,
+) {
+  const view = lensView(base, zoom, panX, panY)
+  const next = clamp(zoom * factor, 0.25, 8)
+  const px = view.w === 0 ? 0.5 : (cx - view.x) / view.w
+  const py = view.h === 0 ? 0.5 : (cy - view.y) / view.h
+  return {
+    zoom: next,
+    x: cx - px * base.w * next - base.x,
+    y: cy - py * base.h * next - base.y,
+  }
+}
+
 export function fit(
   { width, height }: Surface,
   w: number,

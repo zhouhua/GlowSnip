@@ -27,6 +27,7 @@ function Home() {
   const [glow, setGlow] = useState(localStorage.glow !== 'off')
   const [ocrPreview, setOcrPreview] = useState(localStorage.ocrPreview !== 'off')
   const [autostart, setAutostart] = useState(false)
+  const [welcomeLaunch, setWelcomeLaunch] = useState(true)
   const [key, setKey] = useState(() =>
     storedShortcut(mac, localStorage.getItem('captureShortcut'), localStorage.hotkey),
   )
@@ -184,13 +185,8 @@ function Home() {
           <label>
             <input
               type="checkbox"
-              checked={autostart}
-              onChange={() => {
-                void native
-                  .autostartSet(!autostart)
-                  .then(setAutostart)
-                  .catch((e) => setFailure(e))
-              }}
+              checked={welcomeLaunch}
+              onChange={() => setWelcomeLaunch((value) => !value)}
             />
             {t('开机启动', 'Launch at login')}
           </label>
@@ -200,6 +196,12 @@ function Home() {
             onClick={() => {
               localStorage.welcomed = '1'
               setWelcome(false)
+              if (welcomeLaunch !== autostart) {
+                void native
+                  .autostartSet(welcomeLaunch)
+                  .then(setAutostart)
+                  .catch((e) => setFailure(e))
+              }
             }}
           >
             {t('开始使用', 'Get started')}
