@@ -232,7 +232,7 @@ Mac 也可以用独立 Homebrew tap，Windows 也可以用 Scoop。这两处都�
 
 ## 构建与检查
 
-建议 Node.js 24，使用 nvm 时先执行 `nvm use`。Node 23 不满足锁定的 Vitest 版本要求。需要 Rust stable、相应平台工具链、macOS 14+ 与提供 Swift、CryptoKit 和 ScreenCaptureKit 的 Xcode 工具链，或 Windows MSVC 构建环境与 WebView2。首次构建需要访问 npm、crates.io 和 rust-skia 的预编译依赖。
+建议 Node.js 24，使用 nvm 时先执行 `nvm use`。Node 23 不满足锁定的 Vitest 版本要求。需要 Rust 1.96.0、相应平台工具链、macOS 14+ 与提供 Swift、CryptoKit 和 ScreenCaptureKit 的 Xcode 工具链，或 Windows MSVC 构建环境与 WebView2。首次构建需要访问 npm、crates.io 和 rust-skia 的预编译依赖。
 
 从仓库根目录执行。普通桌面启动会注册快捷键和显示窗口。自动化使用独立的隐藏测试构建。
 
