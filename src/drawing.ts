@@ -12,7 +12,8 @@ export function group(tool: Tool) {
   return tool
 }
 
-export type DrawingStyle = Pick<Mark, 'color' | 'weight'>
+export type DrawingStyle = Pick<Mark, 'color' | 'weight'> & { fill: number | null }
+export const isClosed = (tool: Tool) => tool === 'box' || tool === 'ellipse'
 export function choices(tool: Tool) {
   if (isNumber(tool)) return [20, 28, 36]
   if (tool === 'highlight') return [20, 35, 55]
@@ -30,6 +31,7 @@ export function defaultStyle(tool: Tool): DrawingStyle {
           ? 0x1a1d2c
           : 0xff5147,
     weight: choices(tool)[1],
+    fill: null,
   }
 }
 

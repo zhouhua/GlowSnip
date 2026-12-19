@@ -37,6 +37,7 @@ export type Mark = {
   weight: number
   points: Point[]
   breaks?: number[]
+  fill?: number | null
 }
 export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
 export type Action =

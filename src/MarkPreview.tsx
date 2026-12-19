@@ -83,13 +83,22 @@ function shape(m: Mark, number: number) {
       )
     }
     case 'box':
-      return <rect {...style} {...dim} />
+      return <rect {...style} {...dim} fill={m.fill == null ? 'none' : hex(m.fill)} />
     case 'cover':
     case 'mosaic':
     case 'blur':
       return <rect fill="transparent" {...dim} />
     case 'ellipse':
-      return <ellipse {...style} cx={r.x + r.w / 2} cy={r.y + r.h / 2} rx={r.w / 2} ry={r.h / 2} />
+      return (
+        <ellipse
+          {...style}
+          cx={r.x + r.w / 2}
+          cy={r.y + r.h / 2}
+          rx={r.w / 2}
+          ry={r.h / 2}
+          fill={m.fill == null ? 'none' : hex(m.fill)}
+        />
+      )
     case 'highlighter':
     case 'pen': {
       const gaps = new Set(m.breaks)

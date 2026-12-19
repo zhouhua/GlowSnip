@@ -158,7 +158,33 @@ mod tests {
             color: 0xff0000,
             breaks: vec![],
             text: None,
+            fill: None,
         }
+    }
+
+    #[test]
+    fn closed_shapes_fill_the_interior_and_keep_the_stroke() {
+        let mut s = paper();
+        let mut rect = mark(Tool::Box, 8, vec![[40, 40], [100, 100]]);
+        rect.color = 0xff0000;
+        rect.fill = Some(0x0000ff);
+        s.apply(1, Action::Draw(rect)).unwrap();
+        let out = s.render(2).unwrap();
+        assert_eq!(out.get_pixel(60, 60).0, [0, 0, 255, 255]);
+        assert_eq!(out.get_pixel(60, 30).0, [255, 0, 0, 255]);
+        let mut oval = mark(Tool::Ellipse, 8, vec![[110, 50], [150, 90]]);
+        oval.fill = Some(0x00ff00);
+        s.apply(2, Action::Draw(oval)).unwrap();
+        let both = s.render(3).unwrap();
+        assert_eq!(both.get_pixel(120, 60).0, [0, 255, 0, 255]);
+        assert_eq!(both.get_pixel(120, 40).0, [255, 0, 0, 255]);
+        assert_eq!(both.get_pixel(98, 38).0, [255, 255, 255, 255]);
+        let mut line = mark(Tool::Line, 4, vec![[20, 20], [80, 20]]);
+        line.fill = Some(0x0000ff);
+        assert_eq!(s.apply(3, Action::Draw(line)).unwrap_err(), "invalid");
+        let old = r#"{"tool":"box","color":255,"weight":2,"points":[[12,12],[40,40]]}"#;
+        let decoded: Mark = serde_json::from_str(old).unwrap();
+        assert_eq!(decoded.fill, None);
     }
 
     #[test]

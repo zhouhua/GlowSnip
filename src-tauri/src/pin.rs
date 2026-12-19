@@ -717,6 +717,7 @@ mod tests {
             color: 0xa02040,
             breaks: vec![],
             text: None,
+            fill: None,
         })
     }
 

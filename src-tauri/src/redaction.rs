@@ -160,6 +160,7 @@ mod tests {
             weight: 3,
             color: 0x172030,
             text: None,
+            fill: None,
             breaks: vec![],
         }
     }

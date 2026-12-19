@@ -8,9 +8,12 @@ import {
   type PointerEvent as ReactPointer,
 } from 'react'
 import {
+  Ban,
   Blend,
   Check,
   Circle,
+  PaintBucket,
+  Square,
   CornerDownLeft,
   Copy,
   Download,
@@ -50,6 +53,7 @@ import { DrawingTools, GroupIcon } from './DrawingTools'
 import {
   defaultStyle,
   group,
+  isClosed,
   isNumber,
   isSegment,
   isStroke,
@@ -159,6 +163,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const composing = useRef(false)
   const mode = writing ? 'text' : (current?.tool ?? tool)
   const [styles, setStyles] = useState<Partial<Record<Tool, DrawingStyle>>>({})
+  const [paintFill, setPaintFill] = useState(false)
   const [variants, setVariants] = useState<Partial<Record<Tool, Tool>>>({})
   const styleFor = (kind: Tool) => styles[kind] ?? defaultStyle(kind)
   const activeStyle = mode ? styleFor(mode) : undefined
@@ -431,7 +436,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setTool(kind)
     }
   }
-  function changeStyle(style: { color: number } | { weight: number }) {
+  function changeStyle(
+    style: { color: number } | { weight: number } | { fill: number | null },
+  ) {
     if (current && focus !== undefined && data.region) {
       let mark = current
       if ('weight' in style) {
@@ -545,6 +552,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         color: isMask(tool) ? coverColor : defaults.color,
         weight: isMask(tool) ? maskWeight(tool) : physical(tool, defaults.weight, sx),
         points: [p, p],
+        ...(isClosed(tool) && defaults.fill != null ? { fill: defaults.fill } : {}),
       }
       if (isNumber(tool)) mark = placeNumber(mark, p, origin)
     }
@@ -1111,6 +1119,38 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                   change={(weight) => changeStyle({ weight })}
                 />
               )}
+              {isClosed(mode) && (
+                <>
+                  <button
+                    title={t('描边', 'Stroke')}
+                    aria-label={t('描边', 'Stroke')}
+                    aria-pressed={!paintFill}
+                    onClick={() => setPaintFill(false)}
+                  >
+                    <Square />
+                  </button>
+                  <button
+                    title={t('填充', 'Fill')}
+                    aria-label={t('填充', 'Fill')}
+                    data-fill
+                    aria-pressed={paintFill}
+                    onClick={() => setPaintFill(true)}
+                  >
+                    <PaintBucket />
+                  </button>
+                  {paintFill && (
+                    <button
+                      title={t('无填充', 'No fill')}
+                      aria-label={t('无填充', 'No fill')}
+                      aria-pressed={(current?.fill ?? styleFor(mode).fill ?? null) == null}
+                      onClick={() => changeStyle({ fill: null })}
+                    >
+                      <Ban size={15} />
+                    </button>
+                  )}
+                  <b />
+                </>
+              )}
               {mode !== 'text' &&
                 mode !== 'mosaic' &&
                 mode !== 'blur' &&
@@ -1118,10 +1158,20 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                   <button
                     key={n}
                     title={hex(n)}
-                    aria-pressed={
-                      n === (current?.color ?? (mode === 'cover' ? coverColor : activeStyle?.color))
+                    aria-label={
+                      (isClosed(mode) && paintFill ? t('填充 ', 'Fill ') : t('颜色 ', 'Color ')) +
+                      hex(n)
                     }
-                    onClick={() => changeStyle({ color: n })}
+                    aria-pressed={
+                      n ===
+                      (isClosed(mode) && paintFill
+                        ? (current?.fill ?? styleFor(mode).fill)
+                        : (current?.color ??
+                          (mode === 'cover' ? coverColor : activeStyle?.color)))
+                    }
+                    onClick={() =>
+                      changeStyle(isClosed(mode) && paintFill ? { fill: n } : { color: n })
+                    }
                   >
                     <i style={{ background: hex(n) }} />
                   </button>

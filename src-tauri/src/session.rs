@@ -52,6 +52,9 @@ pub struct Mark {
     pub breaks: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::text::Text>,
+    /// Solid fill for rectangles and ellipses. Absent means stroke only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<u32>,
 }
 
 impl Mark {
@@ -81,6 +84,9 @@ impl Mark {
             && self.breaks.iter().all(|&i| i > 0 && i < self.points.len())
             && self.breaks.windows(2).all(|w| w[0] < w[1])
             && self.points.iter().all(|[x, y]| *x <= width && *y <= height)
+            && self.fill.is_none_or(|color| {
+                matches!(self.tool, Tool::Box | Tool::Ellipse) && color <= 0xffffff
+            })
             && match (self.tool, &self.text) {
                 (Tool::Text, Some(text)) => text.valid(&self.points),
                 (Tool::Text, None) | (_, Some(_)) => false,
@@ -319,11 +325,28 @@ fn paint_shapes(
                 let layer = m.text.as_ref().ok_or("invalid")?.image(&m.points)?;
                 canvas.draw_image(&layer, (x, y), None);
             }
-            Tool::Box => {
-                canvas.draw_rect(rect, &paint);
-            }
-            Tool::Ellipse => {
-                canvas.draw_oval(rect, &paint);
+            Tool::Box | Tool::Ellipse => {
+                if let Some(color) = m.fill {
+                    let mut filled = Paint::default();
+                    filled
+                        .set_anti_alias(true)
+                        .set_style(PaintStyle::Fill)
+                        .set_color(Color::from_rgb(
+                            (color >> 16) as u8,
+                            (color >> 8) as u8,
+                            color as u8,
+                        ));
+                    if m.tool == Tool::Box {
+                        canvas.draw_rect(rect, &filled);
+                    } else {
+                        canvas.draw_oval(rect, &filled);
+                    }
+                }
+                if m.tool == Tool::Box {
+                    canvas.draw_rect(rect, &paint);
+                } else {
+                    canvas.draw_oval(rect, &paint);
+                }
             }
             Tool::Cover | Tool::Mosaic | Tool::Blur | Tool::Loupe => continue,
             Tool::Pen => {
@@ -481,6 +504,7 @@ mod tests {
             Action::Draw(Mark {
                 tool: Tool::Cover,
                 text: None,
+                fill: None,
                 breaks: vec![],
                 weight: 2,
                 color: 0x171925,
@@ -530,6 +554,7 @@ mod tests {
                 weight: 4,
                 points: vec![[10, 10], [45, 10], [45, 35], [15, 35]],
                 text: None,
+                fill: None,
                 breaks: vec![2],
             }),
         )
@@ -563,6 +588,7 @@ mod tests {
                     weight: 2,
                     points: vec![[offset, offset], [15, 15]],
                     text: None,
+                    fill: None,
                     breaks: vec![],
                 }),
             )

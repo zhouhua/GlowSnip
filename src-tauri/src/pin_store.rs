@@ -240,6 +240,7 @@ mod tests {
             color: 0xff0000,
             weight: 2,
             text: None,
+            fill: None,
             points: vec![[1, 2], [9, 11]],
             breaks: vec![],
         });

@@ -587,6 +587,7 @@ mod tests {
                         weight: 2,
                         color: 0x334455,
                         text: None,
+                        fill: None,
                         breaks: vec![],
                     }),
                 )

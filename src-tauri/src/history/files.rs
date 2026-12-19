@@ -325,6 +325,7 @@ mod tests {
                 color: 0xff0000,
                 points: vec![[1, 4], [13, 4]],
                 text: None,
+                fill: None,
                 breaks: vec![],
             }),
         )
@@ -345,6 +346,7 @@ mod tests {
                 color: 0xff0000,
                 points: vec![[1, 1], [14, 14]],
                 text: None,
+                fill: None,
                 breaks: vec![],
             }),
         )

@@ -81,6 +81,7 @@ mod tests {
             weight: 8,
             breaks: vec![],
             points: vec![[4, 4], [12, 12]],
+            fill: None,
             text: Some(Text {
                 value: "标注".into(),
                 bold: false,
