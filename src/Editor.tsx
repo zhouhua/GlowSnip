@@ -155,10 +155,19 @@ type RecordPrefs = {
   cursor: boolean
   countdown: boolean
   seconds: number
+  zoom: number
+  clicks: boolean
 }
 
 function recordPrefs(): RecordPrefs {
-  const fallback: RecordPrefs = { format: 'mp4', cursor: true, countdown: true, seconds: 0 }
+  const fallback: RecordPrefs = {
+    format: 'mp4',
+    cursor: true,
+    countdown: true,
+    seconds: 0,
+    zoom: 0,
+    clicks: false,
+  }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
     if (!raw) return fallback
@@ -167,11 +176,14 @@ function recordPrefs(): RecordPrefs {
     const seconds = [0, 15, 30, 60, 180, 300, 600].includes(Number(parsed.seconds))
       ? Number(parsed.seconds)
       : 0
+    const zoom = [0, 1.5, 2, 3, 4].includes(Number(parsed.zoom)) ? Number(parsed.zoom) : 0
     return {
       format,
       cursor: parsed.cursor !== false,
       countdown: parsed.countdown !== false,
       seconds: format === 'gif' && seconds > 60 ? 60 : seconds,
+      zoom,
+      clicks: parsed.clicks === true,
     }
   } catch {
     return fallback
@@ -340,7 +352,14 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       return
     }
     try {
-      const path = await native.recordStart(id, data.revision, prefs.cursor, prefs.format)
+      const path = await native.recordStart(
+        id,
+        data.revision,
+        prefs.cursor,
+        prefs.format,
+        prefs.zoom,
+        prefs.clicks,
+      )
       if (token !== recToken.current) {
         await native.recordCancel().catch(() => {})
         return
@@ -1240,6 +1259,19 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       window.clearTimeout(timer)
     }
   }, [pin, data.region, data.revision, drag, rec, scroll, ocr, ocrBusy, id])
+  const intentUsed = useRef(false)
+  useEffect(() => {
+    if (pin || !data.region || intentUsed.current) return
+    intentUsed.current = true
+    void native
+      .captureIntent()
+      .then((intent) => {
+        if (intent === 'record') beginRecord()
+        else if (intent === 'ocr') void readText()
+        else if (intent === 'translate') void openTranslate()
+      })
+      .catch(() => {})
+  }, [pin, data.region])
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
@@ -1976,6 +2008,29 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               onChange={(e) => setPrefs({ ...prefs, countdown: e.target.checked })}
             />
             {t('倒计时 3 秒', '3 second countdown')}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={prefs.clicks}
+              onChange={(e) => setPrefs({ ...prefs, clicks: e.target.checked })}
+            />
+            {t('点击波纹', 'Click ripples')}
+          </label>
+          <label>
+            {t('跟随放大', 'Follow zoom')}
+            <select
+              value={prefs.zoom}
+              aria-label={t('跟随放大', 'Follow zoom')}
+              onChange={(e) => setPrefs({ ...prefs, zoom: Number(e.target.value) })}
+            >
+              <option value={0}>{t('关闭', 'Off')}</option>
+              {[1.5, 2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  {n}×
+                </option>
+              ))}
+            </select>
           </label>
           <label>
             {t('定时结束', 'Stop after')}

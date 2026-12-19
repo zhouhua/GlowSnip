@@ -82,7 +82,7 @@ const sourceNames = {
 }
 const bytes = (n: number) =>
   n < 1000000 ? Math.ceil(n / 1000) + ' KB' : (n / 1000000).toFixed(1) + ' MB'
-const initial: Catalog = { items: [], policy: { enabled: true, days: 7, mb: 500 } }
+const initial: Catalog = { items: [], policy: { enabled: true, days: 7, mb: 500, exclude: [] } }
 
 export function Library(props: Props) {
   const [page, setPage] = useState<Page>('history')
@@ -762,6 +762,46 @@ export function Library(props: Props) {
                   ))}
                 </select>
               </div>
+              <div className="pref exclude-apps">
+                <span>{t('这些应用的截图不写入历史', 'Skip history for these apps')}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void native.lastSource().then((app) => {
+                      const name = app.trim()
+                      const exclude = policy.exclude ?? []
+                      if (!name || exclude.some((item) => item.toLowerCase() === name.toLowerCase()))
+                        return
+                      if (exclude.length >= 32) return
+                      void update({
+                        op: 'settings',
+                        policy: { ...policy, exclude: [...exclude, name] },
+                      })
+                    })
+                  }
+                >
+                  {t('排除上次来源', 'Exclude last source')}
+                </button>
+              </div>
+              {(policy.exclude ?? []).map((app) => (
+                <div className="pref" key={app}>
+                  <span>{app}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void update({
+                        op: 'settings',
+                        policy: {
+                          ...policy,
+                          exclude: (policy.exclude ?? []).filter((item) => item !== app),
+                        },
+                      })
+                    }
+                  >
+                    {t('移除', 'Remove')}
+                  </button>
+                </div>
+              ))}
               <div className="pref">
                 <span>{t('收藏不受以上限制', 'Favorites are exempt')}</span>
                 <button

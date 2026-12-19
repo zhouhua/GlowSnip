@@ -11,11 +11,13 @@ const MB: u64 = 1_000_000;
 const HISTORY_KEY: u64 = 1 << 63;
 const INDEX_TAG: &[u8] = b"GlowSnip history 1\0";
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Policy {
     enabled: bool,
     days: u32,
     mb: u32,
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -23,12 +25,29 @@ impl Default for Policy {
             enabled: true,
             days: 7,
             mb: 500,
+            exclude: Vec::new(),
         }
     }
 }
 impl Policy {
-    fn valid(self) -> bool {
-        matches!(self.days, 1 | 7 | 14 | 30 | 90) && matches!(self.mb, 100 | 500 | 1000 | 2000)
+    fn valid(&self) -> bool {
+        matches!(self.days, 1 | 7 | 14 | 30 | 90)
+            && matches!(self.mb, 100 | 500 | 1000 | 2000)
+            && self.exclude.len() <= 32
+            && self.exclude.iter().all(|app| {
+                let name = app.trim();
+                !name.is_empty()
+                    && name.chars().count() <= 200
+                    && !name.chars().any(char::is_control)
+            })
+    }
+    pub fn excludes(&self, app: &str) -> bool {
+        let app = app.trim();
+        !app.is_empty()
+            && self
+                .exclude
+                .iter()
+                .any(|item| item.trim().eq_ignore_ascii_case(app))
     }
 }
 
@@ -372,6 +391,9 @@ pub fn keep_favorite(app: &AppHandle, doc: Session) -> Result<()> {
     })?;
     let _ = app.emit_to("main", "history-changed", ());
     Ok(())
+}
+pub fn excluded(app: &AppHandle, source: &str) -> bool {
+    with(app, |lib| Ok(lib.catalog.policy.excludes(source))).unwrap_or(false)
 }
 pub fn completed(app: &AppHandle, doc: Session, kind: Kind) {
     let result = with(app, |lib| lib.insert(&doc, kind, now()));
@@ -819,5 +841,16 @@ mod tests {
         assert!(!lib.file(id, "image").exists() && !lib.file(id, "thumb").exists());
         let leftover = tmp.0.join(format!("{id}.ocr"));
         assert!(!leftover.exists());
+    }
+
+    #[test]
+    fn excluded_apps_are_remembered_and_matched_without_case() {
+        let mut policy = Policy::default();
+        policy.exclude.push("com.example.Secret".into());
+        assert!(policy.valid());
+        assert!(policy.excludes("com.example.secret"));
+        assert!(!policy.excludes("com.example.other"));
+        policy.exclude.push("\n".into());
+        assert!(!policy.valid());
     }
 }

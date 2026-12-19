@@ -113,7 +113,7 @@ export type HistoryEntry = {
   tags?: string[]
   ocr?: string
 }
-export type Policy = { enabled: boolean; days: number; mb: number }
+export type Policy = { enabled: boolean; days: number; mb: number; exclude?: string[] }
 export type Catalog = { colors?: [number, boolean][]; policy: Policy; items: HistoryEntry[] }
 export type PinCard = {
   key: number
@@ -178,7 +178,10 @@ export const native = {
   pinAction: (id: number, command: PinCommand) => invoke<PinInfo>('pin_action', { id, command }),
   pinPixels: (id: number) => invoke<ArrayBuffer>('pin_pixels', { id }),
   available: isTauri(),
-  start: (glow: boolean, picker = false) => invoke<void>('begin', { glow, picker }),
+  start: (glow: boolean, picker = false, intent = '') =>
+    invoke<void>('begin', intent ? { glow, picker, intent } : { glow, picker }),
+  captureIntent: () => invoke<string>('capture_intent'),
+  lastSource: () => invoke<string>('last_source'),
   onDelay: (fn: () => void) => listen('delay', fn),
   onPage: (fn: (page: string) => void) => listen<string>('page', (event) => fn(event.payload)),
   pick: (id: number, x: number, y: number, mode: number) =>
@@ -190,11 +193,19 @@ export const native = {
     openSettings: () => invoke<PermissionStatus>('guide_permission'),
   } satisfies PermissionAdapter,
   hotkey: (key: string) => invoke<void>('hotkey', { key }),
-  listen: (start: () => void, pick: () => void, fail: (e: string) => void) =>
+  listen: (
+    start: () => void,
+    pick: () => void,
+    fail: (e: string) => void,
+    intent?: (kind: string) => void,
+  ) =>
     Promise.all([
       listen('capture', start),
       listen('picker', pick),
       listen<string>('failure', (e) => fail(e.payload)),
+      listen('capture-record', () => intent?.('record')),
+      listen('capture-ocr', () => intent?.('ocr')),
+      listen('capture-translate', () => intent?.('translate')),
     ]),
   loadFailed: (id: number) => invoke<void>('load_failed', { id }),
   meta: (id: number) => invoke<Meta>('metadata', { id }),
@@ -262,8 +273,19 @@ export const native = {
   scrollOutput: (id: number, pdf: boolean) => invoke<void>('scroll_output', { id, pdf }),
   scrollSlices: (id: number) => invoke<number>('scroll_slices', { id }),
   scrollCancel: (id: number) => invoke<void>('scroll_cancel', { id }),
-  recordStart: (id: number, revision: number, cursor: boolean, format: 'mp4' | 'gif') =>
-    invoke<string>('record_start', { id, revision, cursor, format }),
+  recordStart: (
+    id: number,
+    revision: number,
+    cursor: boolean,
+    format: 'mp4' | 'gif',
+    zoom: number,
+    clicks: boolean,
+  ) =>
+    invoke<string>('record_start', {
+      id,
+      revision,
+      opts: { cursor, format, zoom, clicks },
+    }),
   recordPause: () => invoke<void>('record_pause'),
   recordResume: () => invoke<void>('record_resume'),
   recordStop: () => invoke<string>('record_stop'),

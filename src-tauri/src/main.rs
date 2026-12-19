@@ -81,6 +81,8 @@ struct Desktop {
     recording: Mutex<Option<RecJob>>,
     last_record: Mutex<Option<std::path::PathBuf>>,
     ai_cancel: std::sync::atomic::AtomicBool,
+    source_app: Mutex<String>,
+    intent: Mutex<String>,
 }
 struct RecJob {
     tx: std::sync::mpsc::Sender<RecCmd>,
@@ -240,7 +242,12 @@ fn create_overlay(app: &AppHandle, id: u64, picker: bool) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-async fn begin(window: WebviewWindow, glow: bool, picker: Option<bool>) -> Result<()> {
+async fn begin(
+    window: WebviewWindow,
+    glow: bool,
+    picker: Option<bool>,
+    intent: Option<String>,
+) -> Result<()> {
     home(&window)?;
     let app = window.app_handle().clone();
     let source = Source::Screen;
@@ -252,6 +259,12 @@ async fn begin(window: WebviewWindow, glow: bool, picker: Option<bool>) -> Resul
         if state.current.lock().map_err(|_| "session")?.is_some() {
             return Err("busy");
         }
+        let next = match intent.as_deref().unwrap_or("") {
+            "" | "record" | "ocr" | "translate" => intent.clone().unwrap_or_default(),
+            _ => return Err("invalid"),
+        };
+        *state.source_app.lock().map_err(|_| "session")? = record::front_app();
+        *state.intent.lock().map_err(|_| "session")? = next;
         if window.is_visible().map_err(|_| "window")? && !window.is_minimized().unwrap_or(false) {
             #[cfg(windows)]
             window.minimize().map_err(|_| "window")?;
@@ -275,8 +288,30 @@ async fn begin(window: WebviewWindow, glow: bool, picker: Option<bool>) -> Resul
         result
     };
     let result = task();
+    if result.is_err() {
+        if let Ok(mut intent) = state.intent.lock() {
+            intent.clear();
+        }
+    }
     state.starting.store(false, Ordering::SeqCst);
     result
+}
+#[tauri::command]
+fn capture_intent(window: WebviewWindow, state: State<Desktop>) -> Result<String> {
+    if window.label() == "main" || window.label().starts_with("pin-") {
+        return Err("denied");
+    }
+    let mut intent = state.intent.lock().map_err(|_| "session")?;
+    Ok(std::mem::take(&mut *intent))
+}
+#[tauri::command]
+fn last_source(window: WebviewWindow, state: State<Desktop>) -> Result<String> {
+    home(&window)?;
+    Ok(state
+        .source_app
+        .lock()
+        .map_err(|_| "session")?
+        .clone())
 }
 #[tauri::command]
 fn metadata(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<Meta> {
@@ -411,7 +446,7 @@ async fn export(
             return Err("dismissed");
         }
         let doc = state.access(window.label(), id, |a| pin::snapshot(&a.data, revision))?;
-        history::completed(window.app_handle(), doc, history::Kind::Copy);
+        remember_history(window.app_handle(), doc, history::Kind::Copy);
         return smoke::verify(&window, id, &state, out);
     }
     if save {
@@ -440,7 +475,7 @@ async fn export(
     let doc = state.access(window.label(), id, |a| pin::snapshot(&a.data, revision))?;
     let app = window.app_handle().clone();
     finish(&window, id, &state, restore)?;
-    history::completed(
+    remember_history(
         &app,
         doc,
         if save {
@@ -496,6 +531,19 @@ async fn scan_codes(
 #[tauri::command]
 fn smoke_mode() -> bool {
     cfg!(feature = "smoke-test")
+}
+fn remember_history(app: &AppHandle, doc: Session, kind: history::Kind) {
+    let source = app
+        .state::<Desktop>()
+        .source_app
+        .lock()
+        .ok()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    if history::excluded(app, &source) {
+        return;
+    }
+    history::completed(app, doc, kind);
 }
 fn autostart_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
     app.path().app_data_dir().map_err(|_| "storage")
@@ -1468,6 +1516,9 @@ fn record_worker(
     let mut generation = 0u64;
     let mut frames = 0u32;
     let mut buffer = vec![0u8; spec.region.w as usize * spec.region.h as usize * 4];
+    let mut was_left = false;
+    let mut was_right = false;
+    let mut clicks: Vec<(i32, i32, u64, bool)> = Vec::new();
     let _ = live.pull(&mut buffer, &mut generation);
     loop {
         let message = rx.recv_timeout(std::time::Duration::from_millis(
@@ -1521,11 +1572,39 @@ fn record_worker(
         if width != spec.region.w || height != spec.region.h {
             continue;
         }
-        if !spec.marks.is_empty() {
+        if !spec.marks.is_empty() || spec.clicks || spec.zoom > 1.0 {
             if let Some(mut image) =
                 image::RgbaImage::from_raw(width, height, std::mem::take(&mut buffer))
             {
-                redaction::flatten(&mut image, spec.region, &spec.marks);
+                if !spec.marks.is_empty() {
+                    redaction::flatten(&mut image, spec.region, &spec.marks);
+                }
+                if let Some(pointer) = record::pointer(spec.display, spec.origin, spec.region) {
+                    if spec.clicks {
+                        let elapsed = clock.elapsed();
+                        if pointer.left && !was_left {
+                            clicks.push((pointer.x, pointer.y, elapsed, false));
+                        }
+                        if pointer.right && !was_right {
+                            clicks.push((pointer.x, pointer.y, elapsed, true));
+                        }
+                        was_left = pointer.left;
+                        was_right = pointer.right;
+                        clicks.retain(|(_, _, at, _)| elapsed.saturating_sub(*at) <= 420);
+                        for (x, y, at, right) in &clicks {
+                            record::ripple(
+                                &mut image,
+                                *x,
+                                *y,
+                                elapsed.saturating_sub(*at),
+                                *right,
+                            );
+                        }
+                    }
+                    if spec.zoom > 1.0 {
+                        image = record::follow(&image, pointer.x, pointer.y, spec.zoom);
+                    }
+                }
                 buffer = image.into_raw();
             }
         }
@@ -1554,7 +1633,17 @@ struct RecSpec {
     origin: (i32, i32),
     window: u32,
     cursor: bool,
+    zoom: f64,
+    clicks: bool,
     kind: movie::Kind,
+}
+
+#[derive(serde::Deserialize)]
+struct RecordStart {
+    cursor: bool,
+    format: String,
+    zoom: Option<f64>,
+    clicks: Option<bool>,
 }
 
 #[tauri::command]
@@ -1562,10 +1651,13 @@ fn record_start(
     window: WebviewWindow,
     id: u64,
     revision: u64,
-    cursor: bool,
-    format: String,
+    opts: RecordStart,
     state: State<Desktop>,
 ) -> Result<String> {
+    let cursor = opts.cursor;
+    let format = opts.format;
+    let zoom = opts.zoom;
+    let clicks = opts.clicks;
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
@@ -1600,6 +1692,10 @@ fn record_start(
         "gif" => movie::Kind::Gif,
         _ => return Err("record"),
     };
+    let zoom = zoom.unwrap_or(0.0);
+    if !record::zoom_ok(zoom) {
+        return Err("record");
+    }
     let path = record_file(
         window.app_handle(),
         if kind == movie::Kind::Gif {
@@ -1616,6 +1712,8 @@ fn record_start(
         origin,
         window: window_id,
         cursor,
+        zoom,
+        clicks: clicks.unwrap_or(false),
         kind,
     };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1939,6 +2037,8 @@ fn main() {
             pin::pin_pixels,
             pin::pin_action,
             begin,
+            capture_intent,
+            last_source,
             color::pick,
             color::palette,
             screens::activate_screen,
@@ -2008,6 +2108,9 @@ fn main() {
             let picker = item("picker", "取色", "Color picker")?;
             let delay = item("delay", "延时截图…", "Delayed capture…")?;
             let capture = item("capture", "截图", "Capture")?;
+            let record_item = item("record", "录屏", "Record")?;
+            let ocr_item = item("ocr", "识别文字", "Recognize text")?;
+            let translate_item = item("translate", "翻译", "Translate")?;
             let history_item = item("history", "历史记录", "History")?;
             let prefs_item = item("settings", "偏好设置", "Preferences")?;
             let pins_toggle = item("pins-toggle", "显示或隐藏贴图", "Show or hide pins")?;
@@ -2057,6 +2160,9 @@ fn main() {
                 &[
                     &open,
                     &capture,
+                    &record_item,
+                    &ocr_item,
+                    &translate_item,
                     &picker,
                     &delay,
                     &history_item,
@@ -2081,6 +2187,15 @@ fn main() {
                     }
                     "capture" => {
                         let _ = app.emit_to("main", "capture", ());
+                    }
+                    "record" => {
+                        let _ = app.emit_to("main", "capture-record", ());
+                    }
+                    "ocr" => {
+                        let _ = app.emit_to("main", "capture-ocr", ());
+                    }
+                    "translate" => {
+                        let _ = app.emit_to("main", "capture-translate", ());
                     }
                     "history" => {
                         show_home(app);

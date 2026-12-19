@@ -41,14 +41,14 @@ function Home() {
   const [keyError, setKeyError] = useState('')
   const running = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
-  async function start(picker = false) {
+  async function start(picker = false, intent = '') {
     if (running.current || !native.available || document.querySelector('dialog[open],.editor'))
       return
     running.current = true
     setBusy(true)
     setFailure(null)
     try {
-      await native.start(localStorage.glow !== 'off', picker)
+      await native.start(localStorage.glow !== 'off', picker, intent)
     } catch (e) {
       if (e === 'permission' && mac) {
         await permission.open()
@@ -83,6 +83,7 @@ function Home() {
       () => void start(),
       () => void start(true),
       (e) => setFailure(e),
+      (kind) => void start(false, kind),
     )
     sub.then(() => register(key)).catch((e) => setFailure(e))
     return () => {

@@ -1,4 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <os/lock.h>
@@ -286,6 +288,38 @@ void gs_live_close(void *handle) {
 static CGRect gs_saved_frame;
 static bool gs_saved_frame_on = false;
 static NSWindowSharingType gs_saved_sharing = NSWindowSharingReadOnly;
+
+bool gs_record_pointer(uint32_t display, uint32_t rx, uint32_t ry, int32_t *x, int32_t *y,
+                       bool *left, bool *right) {
+    CGEventRef event = CGEventCreate(NULL);
+    if (!event || !x || !y)
+        return false;
+    CGPoint cursor = CGEventGetLocation(event);
+    CFRelease(event);
+    CGRect bounds = CGDisplayBounds(display);
+    if (bounds.size.width < 1 || bounds.size.height < 1)
+        return false;
+    double scale = (double)CGDisplayPixelsWide(display) / bounds.size.width;
+    *x = (int32_t)lround((cursor.x - bounds.origin.x) * scale) - (int32_t)rx;
+    *y = (int32_t)lround((cursor.y - bounds.origin.y) * scale) - (int32_t)ry;
+    if (left)
+        *left = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+    if (right)
+        *right =
+            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight);
+    return true;
+}
+
+const char *gs_front_app(void) {
+    static char name[256];
+    name[0] = 0;
+    NSString *bundle = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+    if (bundle.UTF8String) {
+        strncpy(name, bundle.UTF8String, sizeof(name) - 1);
+        name[sizeof(name) - 1] = 0;
+    }
+    return name;
+}
 
 void gs_record_chrome(void *handle, bool on) {
     NSWindow *window = (__bridge NSWindow *)handle;
