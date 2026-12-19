@@ -2,6 +2,12 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
+## 0.4.0 本地试用
+
+- 选区可以录成 MP4。默认显示指针，可在 3 秒倒计时里关掉。倒计时按 Enter 或点击跳过，按 Esc 则不开始。
+- 录制时窗口缩成底部控制条，可以暂停、继续或停止。暂停的时间不写入文件。停止后自动保存到上次的导出目录，没有记住目录时保存在应用数据的 recordings 里，文件名带本地时间，不覆盖已有文件。
+- 马赛克、模糊和实色遮挡会盖住每一帧。控制条和流光不进入成片。取消需要再确认一次，确认后删除这次文件。单次最长 10 分钟。本批没有系统声音、麦克风、GIF，也不能在录制过程中加标注。
+
 ## 0.3.0 本地试用
 
 - 选区里可以开始长截图。它先把已有遮挡合并进第一段，然后隐藏覆盖层并向下滚动窗口，按重叠把新画面接上。第一次有效移动可以改成横向。
@@ -118,7 +124,7 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 ## 实现范围
 
 - Rust 持有原帧、会话版本和已提交的编辑。预览启动时通过二进制 IPC 传一次像素副本，拖动和动画不逐帧传图。React 与 WebView 负责手势、SVG 预览和 CSS 流光。无标注直接裁切。文字使用系统字体，在 WebView 内按实际倍率单独栅格化，Rust 校验图层尺寸和内容格式，再由 Skia CPU 与其他标注合成。PNG 不附带文字原文或撤销记录。编辑预览与成图可能存在抗锯齿差异。GPU / SkSL 渲染尚未接入。
-- macOS 并发请求各显示器的 ScreenCaptureKit 图像，Windows 用 GDI 逐屏抓取。两端都在所有捕获完成后才显示选区，各屏取帧时间可能有差异。暂不支持跨屏拼接一个选区。当前选区可离线识别文字，也可以滚动拼接成长图。尚未实现内容级选区识别、历史全文搜索、贴图分组、翻译、AI 和录屏等后续功能。
+- macOS 并发请求各显示器的 ScreenCaptureKit 图像，Windows 用 GDI 逐屏抓取。两端都在所有捕获完成后才显示选区，各屏取帧时间可能有差异。暂不支持跨屏拼接一个选区。当前选区可离线识别文字，可以滚动拼接成长图，也可以把选区录成 MP4。尚未实现内容级选区识别、历史全文搜索、贴图分组、翻译、AI、录制时的系统声音和 GIF。
 - 工程内的山景练习图来自 [GlowSnip 自有 Figma 插画](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-10)。流光使用已有光谱配色，图标见 `public/mark.svg`。直接依赖声明见 [THIRD_PARTY_NOTICES](src-tauri/THIRD_PARTY_NOTICES.txt)。构建不依赖外部设计文件或博客。
 
 ## 可复用的权限引导

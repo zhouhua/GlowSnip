@@ -87,6 +87,13 @@ export const errorText = (err: unknown) => {
       return t('无法继续拼接这段画面。', 'Cannot continue stitching this capture.')
     case 'large':
       return t('长图已达到尺寸上限。', 'The long capture reached its size limit.')
+    case 'record':
+      return t('无法完成本次录制。', 'Cannot finish this recording.')
+    case 'recordLarge':
+      return t(
+        '选区过大或过小，无法录制。',
+        'The selection is too large or too small to record.',
+      )
     case 'capture':
       return t(
         '屏幕捕获失败，请检查权限和显示器连接。',

@@ -286,6 +286,47 @@ dialog::backdrop {
   fill: #6366f166;
   stroke-width: 3;
 }
+.record-count,
+.record-done {
+  position: absolute;
+  z-index: 7;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--lift);
+}
+.record-count strong {
+  font-size: 48px;
+  font-variant-numeric: tabular-nums;
+}
+.record-count label,
+.record-done div,
+.record-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.record-bar {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 8px 12px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.record-bar span {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+}
 .scroll-sheet {
   position: absolute;
   z-index: 6;

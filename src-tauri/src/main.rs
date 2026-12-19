@@ -2,11 +2,13 @@
 mod annotation;
 mod color;
 mod history;
+mod movie;
 mod ocr;
 mod output;
 mod pin;
 mod pin_store;
 mod platform;
+mod record;
 mod redaction;
 mod screens;
 mod scroll;
@@ -69,6 +71,20 @@ struct Desktop {
     starting: std::sync::atomic::AtomicBool,
     current: Mutex<Option<screens::Screens>>,
     shortcut: Mutex<Option<Shortcut>>,
+    recording: Mutex<Option<RecJob>>,
+    last_record: Mutex<Option<std::path::PathBuf>>,
+}
+struct RecJob {
+    tx: std::sync::mpsc::Sender<RecCmd>,
+    done: std::sync::mpsc::Receiver<Result<std::path::PathBuf>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+enum RecCmd {
+    Arm,
+    Pause,
+    Resume,
+    Stop,
+    Cancel,
 }
 fn home(w: &WebviewWindow) -> Result<()> {
     if w.label() == "main" {
@@ -690,6 +706,342 @@ fn scroll_finish(window: WebviewWindow, id: u64, state: State<Desktop>) -> Resul
 }
 
 #[tauri::command]
+fn record_file(app: &AppHandle) -> Result<std::path::PathBuf> {
+    let dir = output::remembered(app)
+        .or_else(|| {
+            let dir = app.path().app_data_dir().ok()?.join("recordings");
+            std::fs::create_dir_all(&dir).ok()?;
+            Some(dir)
+        })
+        .ok_or("storage")?;
+    Ok(output::unused_file(
+        &dir,
+        &format!("GlowSnip-{}", output::local_stamp()),
+        "mp4",
+    ))
+}
+
+fn record_worker(
+    spec: RecSpec,
+    rx: std::sync::mpsc::Receiver<RecCmd>,
+    opened: std::sync::mpsc::Sender<Result<()>>,
+    ready: std::sync::mpsc::Sender<Result<()>>,
+    done: std::sync::mpsc::Sender<Result<std::path::PathBuf>>,
+) {
+    let mut announced = false;
+    let fail =
+        |ready: &std::sync::mpsc::Sender<Result<()>>, announced: &mut bool, err: &'static str| {
+            if !*announced {
+                *announced = true;
+                let _ = ready.send(Err(err));
+            }
+            let _ = std::fs::remove_file(&spec.path);
+            let _ = done.send(Err(err));
+        };
+    let live = match movie::Live::open(
+        spec.display,
+        spec.origin,
+        spec.window,
+        spec.region,
+        spec.cursor,
+    ) {
+        Ok(live) => live,
+        Err(err) => {
+            let _ = opened.send(Err(err));
+            return fail(&ready, &mut announced, err);
+        }
+    };
+    let _ = opened.send(Ok(()));
+    let mut film = match movie::Movie::create(&spec.path, spec.region.w, spec.region.h) {
+        Ok(film) => film,
+        Err(err) => return fail(&ready, &mut announced, err),
+    };
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(RecCmd::Arm) => break,
+            Ok(RecCmd::Cancel) | Err(_) => {
+                drop(film);
+                return fail(&ready, &mut announced, "record");
+            }
+            Ok(_) => {}
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut clock = record::Clock::start(0);
+    let origin = std::time::Instant::now();
+    let mut generation = 0u64;
+    let mut frames = 0u32;
+    let mut buffer = vec![0u8; spec.region.w as usize * spec.region.h as usize * 4];
+    let _ = live.pull(&mut buffer, &mut generation);
+    loop {
+        let message = rx.recv_timeout(std::time::Duration::from_millis(
+            1000 / u64::from(record::FPS),
+        ));
+        let now = origin.elapsed().as_millis() as u64;
+        let stop = matches!(
+            message,
+            Ok(RecCmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        if matches!(message, Ok(RecCmd::Cancel)) {
+            drop(film);
+            return fail(&ready, &mut announced, "record");
+        }
+        if matches!(message, Ok(RecCmd::Pause)) {
+            clock.pause(now);
+        }
+        if matches!(message, Ok(RecCmd::Resume)) {
+            clock.resume(now);
+        }
+        if stop || (clock.elapsed() >= record::MAX_MS && frames > 0) {
+            let saved = frames > 0 && film.finish().is_ok();
+            if !announced {
+                let _ = ready.send(if saved { Ok(()) } else { Err("record") });
+            }
+            if saved {
+                let _ = done.send(Ok(spec.path));
+            } else {
+                let _ = std::fs::remove_file(&spec.path);
+                let _ = done.send(Err("record"));
+            }
+            return;
+        }
+        if clock.paused() {
+            continue;
+        }
+        clock.seek(now);
+        let pulled = live.pull(&mut buffer, &mut generation);
+        let Some((width, height)) = pulled.unwrap_or(None) else {
+            if !announced && now > 4000 {
+                drop(film);
+                return fail(&ready, &mut announced, "record");
+            }
+            continue;
+        };
+        if width != spec.region.w || height != spec.region.h {
+            continue;
+        }
+        if !spec.marks.is_empty() {
+            if let Some(mut image) =
+                image::RgbaImage::from_raw(width, height, std::mem::take(&mut buffer))
+            {
+                redaction::flatten(&mut image, spec.region, &spec.marks);
+                buffer = image.into_raw();
+            }
+        }
+        match film.push(&buffer, clock.elapsed()) {
+            Ok(true) => {
+                frames += 1;
+                if !announced {
+                    announced = true;
+                    let _ = ready.send(Ok(()));
+                }
+            }
+            Ok(false) => {}
+            Err(_) => {
+                drop(film);
+                return fail(&ready, &mut announced, "record");
+            }
+        }
+    }
+}
+
+struct RecSpec {
+    path: std::path::PathBuf,
+    region: Region,
+    marks: Vec<session::Mark>,
+    display: u32,
+    origin: (i32, i32),
+    window: u32,
+    cursor: bool,
+}
+
+#[tauri::command]
+fn record_start(
+    window: WebviewWindow,
+    id: u64,
+    revision: u64,
+    cursor: bool,
+    state: State<Desktop>,
+) -> Result<String> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    if state.recording.lock().map_err(|_| "record")?.is_some() {
+        return Err("busy");
+    }
+    let region = state.access(window.label(), id, |active| {
+        if active.data.edit.revision != revision {
+            return Err("stale");
+        }
+        record::frame_size(active.data.edit.region.ok_or("empty")?)
+    })?;
+    let marks = state.access(window.label(), id, |active| {
+        Ok(active.data.edit.marks.clone())
+    })?;
+    #[cfg(target_os = "macos")]
+    let (display, origin, window_id) = (
+        state.access(window.label(), id, |active| Ok(active.display))?,
+        (0, 0),
+        platform::window_id(&window)?,
+    );
+    #[cfg(windows)]
+    let (display, origin, window_id) = (
+        0,
+        state.access(window.label(), id, |active| Ok(active.origin))?,
+        0,
+    );
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let (display, origin, window_id) = (0, 0, 0);
+    let path = record_file(window.app_handle())?;
+    let spec = RecSpec {
+        path: path.clone(),
+        region,
+        marks,
+        display,
+        origin,
+        window: window_id,
+        cursor,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || record_worker(spec, rx, opened_tx, ready_tx, done_tx));
+    match opened_rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            let _ = thread.join();
+            return Err(err);
+        }
+        Err(_) => {
+            let _ = tx.send(RecCmd::Cancel);
+            let _ = thread.join();
+            return Err(ready_rx
+                .try_recv()
+                .ok()
+                .and_then(Result::err)
+                .unwrap_or("record"));
+        }
+    }
+    if let Err(err) = movie::chrome(&window, true) {
+        let _ = tx.send(RecCmd::Cancel);
+        let _ = thread.join();
+        let _ = movie::chrome(&window, false);
+        return Err(err);
+    }
+    let _ = tx.send(RecCmd::Arm);
+    match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Ok(())) => {
+            *state.recording.lock().map_err(|_| "record")? = Some(RecJob {
+                tx,
+                done: done_rx,
+                thread: Some(thread),
+            });
+            Ok(path.to_string_lossy().into_owned())
+        }
+        other => {
+            let _ = tx.send(RecCmd::Cancel);
+            let _ = thread.join();
+            let _ = movie::chrome(&window, false);
+            Err(match other {
+                Ok(Err(err)) => err,
+                _ => "record",
+            })
+        }
+    }
+}
+
+fn record_send(state: &Desktop, cmd: RecCmd) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    state
+        .recording
+        .lock()
+        .map_err(|_| "record")?
+        .as_ref()
+        .ok_or("record")?
+        .tx
+        .send(cmd)
+        .map_err(|_| "record")
+}
+
+fn finish_record(
+    window: &WebviewWindow,
+    state: &Desktop,
+    cmd: RecCmd,
+) -> Result<Option<std::path::PathBuf>> {
+    let Some(mut job) = state.recording.lock().map_err(|_| "record")?.take() else {
+        let _ = movie::chrome(window, false);
+        return Err("record");
+    };
+    let _ = job.tx.send(cmd);
+    let end = job
+        .done
+        .recv_timeout(std::time::Duration::from_secs(8))
+        .map_err(|_| "record")?;
+    if let Some(thread) = job.thread.take() {
+        let _ = thread.join();
+    }
+    let _ = movie::chrome(window, false);
+    end.map(Some)
+}
+
+#[tauri::command]
+fn record_pause(state: State<Desktop>) -> Result<()> {
+    record_send(&state, RecCmd::Pause)
+}
+
+#[tauri::command]
+fn record_resume(state: State<Desktop>) -> Result<()> {
+    record_send(&state, RecCmd::Resume)
+}
+
+#[tauri::command]
+fn record_stop(window: WebviewWindow, state: State<Desktop>) -> Result<String> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let path = finish_record(&window, &state, RecCmd::Stop)?.ok_or("record")?;
+    *state.last_record.lock().map_err(|_| "record")? = Some(path.clone());
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn record_cancel(window: WebviewWindow, state: State<Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    if let Ok(Some(path)) = finish_record(&window, &state, RecCmd::Cancel) {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn record_show(path: String, state: State<Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let saved = state.last_record.lock().map_err(|_| "record")?.clone();
+    let file = std::path::PathBuf::from(&path);
+    if saved.as_ref() != Some(&file) || !file.is_file() {
+        return Err("record");
+    }
+    #[cfg(target_os = "macos")]
+    let opened = std::process::Command::new("open").arg(&file).status();
+    #[cfg(windows)]
+    let opened = std::process::Command::new("explorer").arg(&file).status();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let opened: std::io::Result<std::process::ExitStatus> = Err(std::io::Error::other("record"));
+    if opened.map(|status| status.success()).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("record")
+    }
+}
+
+#[tauri::command]
 fn scroll_cancel(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<()> {
     if cfg!(feature = "smoke-test") {
         return Err("denied");
@@ -852,6 +1204,12 @@ fn main() {
             scroll_undo,
             scroll_finish,
             scroll_cancel,
+            record_start,
+            record_pause,
+            record_resume,
+            record_stop,
+            record_cancel,
+            record_show,
             output_size,
             hotkey,
             load_failed,

@@ -196,5 +196,12 @@ export const native = {
   scrollUndo: (id: number) => invoke<ScrollState>('scroll_undo', { id }),
   scrollFinish: (id: number) => invoke<Edit>('scroll_finish', { id }),
   scrollCancel: (id: number) => invoke<void>('scroll_cancel', { id }),
+  recordStart: (id: number, revision: number, cursor: boolean) =>
+    invoke<string>('record_start', { id, revision, cursor }),
+  recordPause: () => invoke<void>('record_pause'),
+  recordResume: () => invoke<void>('record_resume'),
+  recordStop: () => invoke<string>('record_stop'),
+  recordCancel: () => invoke<void>('record_cancel'),
+  recordShow: (path: string) => invoke<void>('record_show', { path }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

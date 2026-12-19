@@ -24,6 +24,7 @@ import {
   Trash2,
   ChevronsDown,
   ScanText,
+  Video,
   ZoomIn,
   Type,
   Undo2,
@@ -190,6 +191,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [ocrBusy, setOcrBusy] = useState(false)
   const [scroll, setScroll] = useState<ScrollState | null>(null)
   const scrollRun = useRef(false)
+  const [rec, setRec] = useState<{
+    phase: 'count' | 'run' | 'pause' | 'done'
+    left: number
+    path: string
+    confirm: boolean
+  } | null>(null)
+  const [recCursor, setRecCursor] = useState(true)
+  const [recTime, setRecTime] = useState(0)
+  const recToken = useRef(0)
+  const recBusy = useRef(false)
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 1500)
@@ -239,9 +250,79 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         await native.scrollCancel(id).catch(() => {})
         setScroll(null)
       }
+      if (rec) {
+        recToken.current += 1
+        await native.recordCancel().catch(() => {})
+        setRec(null)
+      }
       if (pin) await pin.finish().catch((e) => setError(errorText(e)))
       else await native.cancel(id)
     })()
+  }
+  const beginRecord = () => {
+    if (pin || !data.region || rec) return
+    setRecTime(0)
+    setRec({ phase: 'count', left: 3, path: '', confirm: false })
+  }
+  const startRecord = async () => {
+    if (recBusy.current || pin || !data.region) return
+    const token = recToken.current
+    recBusy.current = true
+    setRec((value) => (value ? { ...value, phase: 'run', left: 0 } : value))
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    )
+    if (token !== recToken.current) {
+      recBusy.current = false
+      return
+    }
+    try {
+      const path = await native.recordStart(id, data.revision, recCursor)
+      if (token !== recToken.current) {
+        await native.recordCancel().catch(() => {})
+        return
+      }
+      setRec((value) => (value?.phase === 'run' ? { ...value, path } : value))
+    } catch (e) {
+      if (token === recToken.current) {
+        setError(errorText(e))
+        setRec(null)
+      }
+    } finally {
+      recBusy.current = false
+    }
+  }
+  const pauseRecord = async () => {
+    try {
+      if (rec?.phase === 'pause') {
+        await native.recordResume()
+        setRec((value) => (value ? { ...value, phase: 'run' } : value))
+      } else {
+        await native.recordPause()
+        setRec((value) => (value ? { ...value, phase: 'pause' } : value))
+      }
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
+  const stopRecord = async () => {
+    if (recBusy.current) return
+    recBusy.current = true
+    try {
+      const path = await native.recordStop()
+      setRecTime(0)
+      setRec({ phase: 'done', left: 0, path, confirm: false })
+    } catch (e) {
+      setError(errorText(e))
+      setRec(null)
+    } finally {
+      recBusy.current = false
+    }
+  }
+  const cancelRecord = async () => {
+    recToken.current += 1
+    await native.recordCancel().catch(() => {})
+    setRec(null)
   }
   useEffect(() => {
     async function ready() {
@@ -828,6 +909,25 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       document.removeEventListener('visibilitychange', hidden)
     }
   }, [])
+  useEffect(() => {
+    if (rec?.phase !== 'count') return
+    if (rec.left <= 0) {
+      void startRecord()
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setRec((value) => (value?.phase === 'count' ? { ...value, left: value.left - 1 } : value))
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [rec])
+  useEffect(() => {
+    if (rec?.phase !== 'run') return
+    const timer = window.setInterval(() => setRecTime((value) => value + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [rec?.phase])
+  useEffect(() => {
+    if (rec?.phase === 'run' && recTime >= 600) void stopRecord()
+  }, [rec?.phase, recTime])
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
@@ -856,6 +956,21 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             setScroll(null)
           }
         }
+        return
+      }
+      if (rec) {
+        e.preventDefault()
+        if (rec.phase === 'count') {
+          if (k === 'escape') void cancelRecord()
+          else if (k === 'enter' && !e.repeat) void startRecord()
+        } else if (rec.phase === 'done') {
+          if (k === 'escape') setRec(null)
+        } else if (rec.confirm) {
+          if (k === 'enter' && !e.repeat) void cancelRecord()
+          else if (k === 'escape') setRec({ ...rec, confirm: false })
+        } else if (k === 'escape') setRec({ ...rec, confirm: true })
+        else if (k === ' ' && !e.repeat) void pauseRecord()
+        else if (k === 'enter' && !e.repeat) void stopRecord()
         return
       }
       if (writing) {
@@ -930,6 +1045,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         e.preventDefault()
         void beginScroll()
       }
+      if (!pin && data.region && !cmd && !e.altKey && !e.repeat && k === 'r') {
+        e.preventDefault()
+        beginRecord()
+      }
       if (cmd && k === 'a') {
         e.preventDefault()
         if (!pin) void apply({ op: 'select', value: full(meta) })
@@ -974,11 +1093,35 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         h: 16,
       }),
     )
+  if (rec && (rec.phase === 'run' || rec.phase === 'pause')) {
+    const clock = `${Math.floor(recTime / 60)}:${String(recTime % 60).padStart(2, '0')}`
+    return (
+      <div className="record-bar" onContextMenu={(e) => e.preventDefault()}>
+        <span>{clock}</span>
+        <button type="button" onClick={() => void pauseRecord()}>
+          {rec.phase === 'pause' ? t('继续', 'Resume') : t('暂停', 'Pause')}
+        </button>
+        <button type="button" onClick={() => void stopRecord()}>
+          {t('停止', 'Stop')}
+        </button>
+        {rec.confirm ? (
+          <button type="button" onClick={() => void cancelRecord()}>
+            {t('确认取消', 'Confirm cancel')}
+          </button>
+        ) : (
+          <button type="button" onClick={() => setRec({ ...rec, confirm: true })}>
+            {t('取消', 'Cancel')}
+          </button>
+        )}
+      </div>
+    )
+  }
   return (
     <div
       className="editor"
       onContextMenu={(e) => {
         e.preventDefault()
+        if (rec && rec.phase !== 'done') return
         if (writing) {
           if (!composing.current) discardText()
         } else if (focus !== undefined || active.current?.editing) {
@@ -1231,6 +1374,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               <ChevronsDown />
             </button>
           )}
+          {!pin && (
+            <button
+              title={t('录制 (R)', 'Record (R)')}
+              aria-label={t('录制', 'Record')}
+              disabled={!data.region || rec !== null}
+              onClick={beginRecord}
+            >
+              <Video />
+            </button>
+          )}
           <b />
           <button
             disabled={!!writing}
@@ -1416,6 +1569,40 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               )}
             </div>
           )}
+        </div>
+      )}
+      {rec?.phase === 'count' && (
+        <div className="record-count">
+          <strong>{rec.left}</strong>
+          <label>
+            <input
+              type="checkbox"
+              checked={recCursor}
+              onChange={(e) => setRecCursor(e.target.checked)}
+            />
+            {t('显示指针', 'Show pointer')}
+          </label>
+          <div>
+            <button type="button" onClick={() => void startRecord()}>
+              {t('跳过', 'Skip')}
+            </button>
+            <button type="button" onClick={() => void cancelRecord()}>
+              {t('取消', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+      {rec?.phase === 'done' && (
+        <div className="record-done">
+          <p>{t('录制已保存', 'Recording saved')}</p>
+          <div>
+            <button type="button" onClick={() => void native.recordShow(rec.path).catch((e) => setError(errorText(e)))}>
+              {t('打开文件', 'Open file')}
+            </button>
+            <button type="button" onClick={() => setRec(null)}>
+              {t('关闭', 'Close')}
+            </button>
+          </div>
         </div>
       )}
       {notice && !error && (
