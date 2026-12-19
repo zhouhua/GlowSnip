@@ -61,6 +61,8 @@ import {
 } from './drawing'
 import { extend, movement, type Gesture } from './gesture'
 import { paintLoupe } from './loupe'
+import { readPrefs, type Output } from './exportSettings'
+import { SaveSheet } from './SaveSheet'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
@@ -163,6 +165,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [glow, setGlow] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [sheet, setSheet] = useState(false)
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 1500)
@@ -441,19 +444,36 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     } else if (tool === 'cover' && 'color' in style) setCoverColor(style.color)
     else if (tool) setStyles({ ...styles, [tool]: { ...styleFor(tool), ...style } })
   }
-  async function output(save: boolean, stick = false, copyDraft = false) {
+  function delivered(file: boolean): Output {
+    const prefs = readPrefs()
+    return {
+      format: file ? prefs.format : 'png',
+      scale: file ? prefs.scale : prefs.copyScale,
+      width: 0,
+      height: 0,
+      quality: prefs.quality,
+      pixelScale: meta?.source === 'screen' ? Math.max(1, Number(sx.toFixed(4))) : 1,
+    }
+  }
+  async function beginSave() {
+    if (!data.region || active.current || locked.current) return
+    if (writing && !(await finishText())) return
+    setSheet(true)
+  }
+  async function output(save: boolean, stick = false, copyDraft = false, file?: Output) {
     if (!data.region || active.current || locked.current) return
     const next = writing ? await finishText() : data
     if (!next) return
+    const choice = file ?? delivered(save)
     locked.current = true
     setError('')
     try {
       if (pin?.history && (save || copyDraft)) {
-        await native.draftOutput(id, next.revision, save)
-        setNotice(save ? t('已另存 PNG', 'PNG saved') : t('已复制', 'Copied'))
+        await native.draftOutput(id, next.revision, save, choice)
+        setNotice(save ? t('已另存', 'Saved') : t('已复制', 'Copied'))
       } else if (pin) await pin.finish(next.revision)
       else if (stick) await native.pin(id, next.revision)
-      else await native.export(id, next.revision, save)
+      else await native.export(id, next.revision, save, choice)
     } catch (e) {
       if (e !== 'dismissed') setError(errorText(e))
     } finally {
@@ -663,6 +683,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
       const k = e.key.toLowerCase(),
         cmd = e.ctrlKey || e.metaKey
+      if (sheet) {
+        if (k === 'escape') {
+          e.preventDefault()
+          setSheet(false)
+        }
+        return
+      }
       if (writing) {
         if (k === 'escape') {
           e.preventDefault()
@@ -670,7 +697,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         } else if (cmd && k === 'enter') {
           e.preventDefault()
           void finishText()
-        } else if (cmd && k === 's') e.preventDefault()
+        } else if (cmd && k === 's') {
+          e.preventDefault()
+          void beginSave()
+        }
         return
       }
       if (e.target instanceof HTMLSelectElement && k !== 'escape') return
@@ -714,7 +744,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       }
       if (k === 'enter' || (cmd && ['c', 's'].includes(k))) {
         e.preventDefault()
-        if (!e.repeat) void output(k === 's')
+        if (!e.repeat) {
+          if (k === 's' && (!pin || pin.history)) void beginSave()
+          else void output(k === 's')
+        }
         return
       }
       if (!pin && k === 'g' && !cmd) setGlow(!glow)
@@ -1008,7 +1041,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               >
                 <Copy />
               </button>
-              <button title={t('另存 PNG', 'Save PNG')} onClick={() => output(true)}>
+              <button title={t('另存', 'Save')} onClick={() => void beginSave()}>
                 <Download />
               </button>
             </>
@@ -1023,7 +1056,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               >
                 <Pin />
               </button>
-              <button title={t('保存 PNG', 'Save PNG')} onClick={() => output(true)}>
+              <button title={t('另存', 'Save')} onClick={() => void beginSave()}>
                 <Download />
               </button>
             </>
@@ -1038,7 +1071,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                 ? t('另存为新记录', 'Save as new capture')
                 : pin
                   ? t('应用到贴图', 'Apply to pin')
-                  : t('复制并完成', 'Copy and finish')
+                  : readPrefs().copyScale
+                    ? t('复制并完成', 'Copy and finish') + ' · ' + readPrefs().copyScale + '%'
+                    : t('复制并完成', 'Copy and finish')
             }
             onClick={() => output(false)}
           >
@@ -1125,6 +1160,21 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         <div role="status" className="toast">
           {notice}
         </div>
+      )}
+      {sheet && data.region && (
+        <SaveSheet
+          width={data.region.w}
+          height={data.region.h}
+          pixelScale={delivered(true).pixelScale}
+          measure={(choice) =>
+            native.outputSize(pin?.history ? 'draft' : 'capture', id, data.revision, choice)
+          }
+          confirm={(choice) => {
+            setSheet(false)
+            void output(true, false, false, choice)
+          }}
+          close={() => setSheet(false)}
+        />
       )}
       {error && (
         <div role="alert" className="hint">

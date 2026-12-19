@@ -189,37 +189,42 @@ pub async fn export_many(window: WebviewWindow, ids: Vec<u64>) -> Result<Report>
 }
 
 #[tauri::command]
-pub async fn draft_output(window: WebviewWindow, id: u64, revision: u64, save: bool) -> Result<()> {
+pub async fn draft_output(
+    window: WebviewWindow,
+    id: u64,
+    revision: u64,
+    save: bool,
+    output: Option<crate::output::Output>,
+) -> Result<()> {
     home(&window)?;
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
+    let settings = output.unwrap_or_default();
     let destination = if save {
-        Some(
-            rfd::AsyncFileDialog::new()
-                .set_parent(&window)
-                .set_file_name("GlowSnip.png")
-                .add_filter("PNG", &["png"])
-                .save_file()
-                .await
-                .ok_or("dismissed")?,
-        )
+        Some(crate::output::choose_path(&window, settings.format).await?)
     } else {
         None
     };
-    with(window.app_handle(), |l| {
+    let written = with(window.app_handle(), |l| {
         let (_, doc) = l
             .draft
             .as_ref()
             .filter(|(_, d)| d.id == id)
             .ok_or("stale")?;
         let out = doc.render(revision)?;
-        if let Some(file) = destination {
-            new_file(file.path(), &session::png(&out)?)
+        if destination.is_some() {
+            Ok(crate::output::encode(&out, settings)?)
         } else {
-            copy_image(&out)
+            copy_image(&crate::output::scaled(&out, settings)?)?;
+            Ok(Vec::new())
         }
-    })
+    })?;
+    if let Some(file) = destination {
+        new_file(&file, &written)?;
+        crate::output::remember(window.app_handle(), &file);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

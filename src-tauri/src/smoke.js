@@ -362,6 +362,8 @@ let checkpoint = 0
   key('z', { metaKey: true, shiftKey: true })
   await waitFor(() => !box())
   document.querySelector('.complete').previousElementSibling.previousElementSibling.click()
+  await waitFor(() => document.querySelector('[data-confirm-save]'))
+  document.querySelector('[data-confirm-save]').click()
   await wait()
   key('Escape')
 })().catch(() => {

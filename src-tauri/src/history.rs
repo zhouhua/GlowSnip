@@ -296,6 +296,16 @@ impl History {
         doc.apply(revision, action)
     }
 }
+pub(crate) fn rendered(app: &AppHandle, id: u64, revision: u64) -> Result<image::RgbaImage> {
+    with(app, |lib| {
+        let (_, doc) = lib
+            .draft
+            .as_ref()
+            .filter(|(_, doc)| doc.id == id)
+            .ok_or("stale")?;
+        doc.render(revision)
+    })
+}
 fn with<T>(app: &AppHandle, f: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
     let state = app.state::<History>();
     let mut slot = state.library(app)?;
@@ -389,18 +399,14 @@ pub async fn history_output(window: WebviewWindow, id: u64, action: Output) -> R
         Output::Copy => copy_image(&doc.render(0)?),
         Output::Pin => pin::from_history(app, doc).await,
         Output::Save => {
-            let path = rfd::AsyncFileDialog::new()
-                .set_parent(&window)
-                .set_file_name("GlowSnip.png")
-                .add_filter("PNG", &["png"])
-                .save_file()
-                .await
-                .ok_or("dismissed")?;
+            let path = crate::output::choose_path(&window, crate::output::Format::Png).await?;
             let png = session::png(&doc.render(0)?)?;
             with(app, |l| {
                 l.catalog.get(id)?;
-                fs::write(path.path(), png).map_err(|_| "save")
-            })
+                fs::write(&path, png).map_err(|_| "save")
+            })?;
+            crate::output::remember(app, &path);
+            Ok(())
         }
     }
 }

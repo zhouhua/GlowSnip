@@ -16,6 +16,8 @@ import {
   Ellipsis,
 } from 'lucide-react'
 import { native, type PinCommand, type PinInfo } from './native'
+import { readPrefs, type Output } from './exportSettings'
+import { SaveSheet } from './SaveSheet'
 import { Editor } from './Editor'
 import { clamp } from './geometry'
 import { t, errorText, mod } from './strings'
@@ -27,6 +29,7 @@ export function PinnedImage({ id }: { id: number }) {
   const [image, setImage] = useState<ImageData>()
   const [menu, setMenu] = useState<{ left: number; top: number }>()
   const [notice, setNotice] = useState('')
+  const [sheet, setSheet] = useState(false)
   const handoff = useRef(false)
   const pending = useRef(false)
   const lastPress = useRef({ time: -1000, x: 0, y: 0 })
@@ -103,14 +106,29 @@ export function PinnedImage({ id }: { id: number }) {
       pending.current = false
     }
   }
+  function copyOutput(): Output {
+    const prefs = readPrefs()
+    return {
+      format: 'png',
+      scale: prefs.copyScale,
+      width: 0,
+      height: 0,
+      quality: prefs.quality,
+      pixelScale: 1,
+    }
+  }
   useEffect(() => {
     if (!info || info.edit) return
     function key(e: KeyboardEvent) {
+      if (sheet) return
       const k = e.key.toLowerCase()
       if (k === 'escape') void run({ op: 'close' })
       if ((e.ctrlKey || e.metaKey) && ['s', 'c', 'e'].includes(k)) {
         e.preventDefault()
-        if (!e.repeat) void run({ op: k === 'c' ? 'copy' : k === 's' ? 'save' : 'edit' })
+        if (e.repeat) return
+        if (k === 's') setSheet(true)
+        else if (k === 'c') void run({ op: 'copy', output: copyOutput() })
+        else void run({ op: 'edit' })
       }
     }
     const wheel = (e: WheelEvent) => {
@@ -135,7 +153,7 @@ export function PinnedImage({ id }: { id: number }) {
       window.removeEventListener('keydown', key)
       window.removeEventListener('wheel', wheel)
     }
-  }, [info])
+  }, [info, sheet])
   if (info?.edit && image) return <Editor id={id} pin={{ image, edit: info.edit, finish }} />
   function toggleMenu(x: number, y: number) {
     setMenu(
@@ -247,13 +265,32 @@ export function PinnedImage({ id }: { id: number }) {
                           ? info.folded
                           : undefined
                 }
-                onClick={() => run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })}
+                onClick={() => {
+                  if (op === 'save') setSheet(true)
+                  else if (op === 'copy') void run({ op: 'copy', output: copyOutput() })
+                  else void run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })
+                }}
               >
                 <Icon size={16} />
               </button>
             </span>
           ))}
         </div>
+      )}
+      {sheet && info && (
+        <SaveSheet
+          width={info.width}
+          height={info.height}
+          pixelScale={1}
+          measure={(choice) => native.outputSize('pin', id, info.revision, choice)}
+          confirm={(choice) => {
+            setSheet(false)
+            void run({ op: 'save', output: choice }).catch((e) => {
+              if (String(e) !== 'dismissed') setNotice(errorText(e))
+            })
+          }}
+          close={() => setSheet(false)}
+        />
       )}
       {notice && <span role="status">{notice}</span>}
     </main>

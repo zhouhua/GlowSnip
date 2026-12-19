@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { Region, Point } from './geometry'
+import type { Output } from './exportSettings'
 import type { PermissionAdapter, PermissionStatus } from '../packages/permission-guide/react'
 
 export type Source = 'screen' | 'grid' | 'pin'
@@ -55,6 +56,7 @@ export type PinInfo = {
   locked: boolean
   through: boolean
   folded: boolean
+  revision: number
 }
 export type PinCommand =
   | {
@@ -68,9 +70,8 @@ export type PinCommand =
         | 'top'
         | 'edit'
         | 'discard'
-        | 'copy'
-        | 'save'
     }
+  | { op: 'copy' | 'save'; output?: Output }
   | { op: 'drag'; shift: boolean }
   | { op: 'alpha'; value: number }
   | { op: 'zoom'; value: number; x: number; y: number }
@@ -127,8 +128,10 @@ export const native = {
   pinPreview: (key: number) => invoke<ArrayBuffer>('pin_preview', { key }),
   pinControl: (key: number, action: PinControl) => invoke<void>('pin_control', { key, action }),
   importImage: (data: ArrayBuffer) => invoke<{ id: number; edit: Edit }>('import_image', data),
-  draftOutput: (id: number, revision: number, save: boolean) =>
-    invoke<void>('draft_output', { id, revision, save }),
+  draftOutput: (id: number, revision: number, save: boolean, output?: Output) =>
+    invoke<void>('draft_output', { id, revision, save, output }),
+  outputSize: (source: 'capture' | 'draft' | 'pin', id: number, revision: number, output: Output) =>
+    invoke<number>('output_size', { source, id, revision, output }),
   exportMany: (ids: number[]) =>
     invoke<{ written: number; failed: number }>('export_many', { ids }),
   history: (change: Change) => invoke<Catalog>('history', { change }),
@@ -169,7 +172,7 @@ export const native = {
   reveal: (id: number) => invoke<void>('reveal', { id }),
   edit: (id: number, revision: number, action: Action) =>
     invoke<Edit>('edit', { id, revision, action }),
-  export: (id: number, revision: number, save: boolean) =>
-    invoke<void>('export', { id, revision, save }),
+  export: (id: number, revision: number, save: boolean, output?: Output) =>
+    invoke<void>('export', { id, revision, save, output }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

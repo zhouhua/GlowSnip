@@ -2,6 +2,7 @@
 mod annotation;
 mod color;
 mod history;
+mod output;
 mod pin;
 mod pin_store;
 mod platform;
@@ -346,8 +347,10 @@ async fn export(
     id: u64,
     revision: u64,
     save: bool,
+    output: Option<output::Output>,
     state: State<'_, Desktop>,
 ) -> Result<()> {
+    let settings = output.unwrap_or_default();
     let (out, restore) = state.access(window.label(), id, |a| {
         Ok((a.data.render(revision)?, a.meta.source != Source::Screen))
     })?;
@@ -362,26 +365,22 @@ async fn export(
         return smoke::verify(&window, id, &state, out);
     }
     if save {
-        let dest = rfd::AsyncFileDialog::new()
-            .set_parent(&window)
-            .set_file_name("GlowSnip.png")
-            .add_filter("PNG", &["png"])
-            .save_file()
-            .await
-            .ok_or("dismissed")?;
-        let bytes = session::png(&out)?;
+        let dest = output::choose_path(&window, settings.format).await?;
+        let bytes = output::encode(&out, settings)?;
         state.access(window.label(), id, |a| {
             if a.data.edit.revision != revision {
                 return Err("stale");
             }
-            std::fs::write(dest.path(), bytes).map_err(|_| "save")
+            std::fs::write(&dest, bytes).map_err(|_| "save")
         })?;
+        output::remember(window.app_handle(), &dest);
     } else {
+        let scaled = output::scaled(&out, settings)?;
         state.access(window.label(), id, |a| {
             if a.data.edit.revision != revision {
                 return Err("stale");
             }
-            copy_image(&out)
+            copy_image(&scaled)
         })?;
     }
     // Cancelled saves and failed clipboard transfers return above without recording.
@@ -401,6 +400,26 @@ async fn export(
         },
     );
     Ok(())
+}
+#[tauri::command]
+async fn output_size(
+    window: WebviewWindow,
+    source: String,
+    id: u64,
+    revision: u64,
+    output: output::Output,
+    state: State<'_, Desktop>,
+) -> Result<u64> {
+    let image = match source.as_str() {
+        "capture" => state.access(window.label(), id, |a| a.data.render(revision))?,
+        "draft" => {
+            home(&window)?;
+            history::rendered(window.app_handle(), id, revision)?
+        }
+        "pin" => pin::rendered(&window, id, revision)?,
+        _ => return Err("output"),
+    };
+    Ok(output::encode(&image, output)?.len() as u64)
 }
 #[tauri::command]
 async fn hotkey(window: WebviewWindow, key: String, state: State<'_, Desktop>) -> Result<()> {
@@ -524,6 +543,7 @@ fn main() {
             edit,
             cancel,
             export,
+            output_size,
             hotkey,
             load_failed,
             permission_status,

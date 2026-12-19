@@ -167,6 +167,52 @@ dialog::backdrop {
   background: #10152a55;
   backdrop-filter: blur(4px);
 }
+.output-sheet {
+  width: min(460px, calc(100vw - 32px));
+}
+.output-sheet .output-label {
+  margin: 12px 0 6px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.output-sheet .output-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.output-sheet .output-choices button,
+.output-sheet .output-size button {
+  min-width: 52px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+}
+.output-sheet button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--active);
+  border-color: transparent;
+}
+.output-sheet .output-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.output-sheet .output-size input {
+  width: 88px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  user-select: text;
+}
+.output-sheet svg {
+  width: 16px;
+  height: 16px;
+}
 .library dialog header {
   display: flex;
   align-items: center;

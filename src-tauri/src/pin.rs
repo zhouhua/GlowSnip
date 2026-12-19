@@ -113,6 +113,7 @@ pub struct Info {
     through: bool,
     folded: bool,
     edit: Option<Edit>,
+    revision: u64,
 }
 impl Pin {
     fn info(&self) -> Info {
@@ -126,6 +127,7 @@ impl Pin {
             through: self.layout.through,
             folded: self.layout.expanded.is_some(),
             edit: self.draft.as_ref().map(|d| d.edit.clone()),
+            revision: self.doc.edit.revision,
         }
     }
 }
@@ -367,20 +369,74 @@ pub async fn pin_pixels(window: WebviewWindow, id: u64, pins: State<'_, Pins>) -
 pub enum Command {
     Info,
     Ready,
-    Drag { shift: bool },
+    Drag {
+        shift: bool,
+    },
     Lock,
     Through,
     Fold,
     Close,
     Top,
-    Copy,
-    Save,
+    Copy {
+        #[serde(default)]
+        output: crate::output::Output,
+    },
+    Save {
+        #[serde(default)]
+        output: crate::output::Output,
+    },
     Edit,
     Discard,
-    Commit { revision: u64 },
-    Zoom { value: f64, x: f64, y: f64 },
-    Alpha { value: f64 },
+    Commit {
+        revision: u64,
+    },
+    Zoom {
+        value: f64,
+        x: f64,
+        y: f64,
+    },
+    Alpha {
+        value: f64,
+    },
 }
+pub(crate) fn rendered(window: &WebviewWindow, id: u64, revision: u64) -> Result<image::RgbaImage> {
+    window
+        .state::<Pins>()
+        .access(window.label(), id, |pin| pin.doc.render(revision))
+}
+
+async fn deliver_pin(
+    window: &WebviewWindow,
+    pins: &Pins,
+    id: u64,
+    save: bool,
+    output: crate::output::Output,
+) -> Result<()> {
+    let (revision, image) = pins.access(window.label(), id, |p| {
+        Ok((p.doc.edit.revision, p.doc.render(p.doc.edit.revision)?))
+    })?;
+    if save {
+        let dest = crate::output::choose_path(window, output.format).await?;
+        let bytes = crate::output::encode(&image, output)?;
+        pins.access(window.label(), id, |p| {
+            if p.doc.edit.revision != revision || p.draft.is_some() {
+                return Err("stale");
+            }
+            std::fs::write(&dest, bytes).map_err(|_| "save")
+        })?;
+        crate::output::remember(window.app_handle(), &dest);
+    } else {
+        let scaled = crate::output::scaled(&image, output)?;
+        pins.access(window.label(), id, |p| {
+            if p.doc.edit.revision != revision || p.draft.is_some() {
+                return Err("stale");
+            }
+            copy_image(&scaled)
+        })?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn pin_action(
     window: WebviewWindow,
@@ -613,36 +669,17 @@ async fn run_command(
             }
             return Ok(next);
         }
-        Copy | Save => {
+        Copy { output } => {
             if cfg!(feature = "smoke-test") {
                 return Err("denied");
             }
-            let (revision, image) = pins.access(window.label(), id, |p| {
-                Ok((p.doc.edit.revision, p.doc.render(p.doc.edit.revision)?))
-            })?;
-            if matches!(command, Save) {
-                let dest = rfd::AsyncFileDialog::new()
-                    .set_parent(&window)
-                    .set_file_name("GlowSnip.png")
-                    .add_filter("PNG", &["png"])
-                    .save_file()
-                    .await
-                    .ok_or("dismissed")?;
-                let bytes = session::png(&image)?;
-                pins.access(window.label(), id, |p| {
-                    if p.doc.edit.revision != revision || p.draft.is_some() {
-                        return Err("stale");
-                    }
-                    std::fs::write(dest.path(), bytes).map_err(|_| "save")
-                })?;
-            } else {
-                pins.access(window.label(), id, |p| {
-                    if p.doc.edit.revision != revision || p.draft.is_some() {
-                        return Err("stale");
-                    }
-                    copy_image(&image)
-                })?;
+            deliver_pin(&window, &pins, id, false, output).await?;
+        }
+        Save { output } => {
+            if cfg!(feature = "smoke-test") {
+                return Err("denied");
             }
+            deliver_pin(&window, &pins, id, true, output).await?;
         }
         _ => return Err("invalid"),
     }
