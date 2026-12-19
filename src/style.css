@@ -275,6 +275,46 @@ dialog::backdrop {
   font-size: 12px;
   user-select: text;
 }
+.translate-sheet label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.translate-sheet input,
+.translate-sheet select {
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  padding: 0 8px;
+}
+.translate-langs,
+.translate-pair {
+  display: flex;
+  gap: 8px;
+}
+.translate-pair pre {
+  flex: 1;
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 13px/1.5 sans-serif;
+}
+.translate-cover {
+  position: absolute;
+  z-index: 4;
+  overflow: auto;
+  padding: 8px;
+  box-sizing: border-box;
+  background: #fffffff2;
+  color: #111;
+  font: 14px/1.45 sans-serif;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .ocr-hit {
   fill: #6366f133;
   stroke: #6366f1;

@@ -23,6 +23,7 @@ import {
   Pin,
   Trash2,
   ChevronsDown,
+  Languages,
   ScanText,
   Video,
   ZoomIn,
@@ -80,6 +81,7 @@ import { paintLoupe } from './loupe'
 import { readPrefs, type Output } from './exportSettings'
 import { SaveSheet } from './SaveSheet'
 import { OcrSheet } from './OcrSheet'
+import { TranslateSheet } from './TranslateSheet'
 import { ScrollSheet } from './ScrollSheet'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
@@ -207,6 +209,18 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [ocrLine, setOcrLine] = useState<number | null>(null)
   const [ocrText, setOcrText] = useState('')
   const [ocrBusy, setOcrBusy] = useState(false)
+  const [translateOpen, setTranslateOpen] = useState(false)
+  const [translateUrl, setTranslateUrl] = useState('')
+  const [translateFrom, setTranslateFrom] = useState('auto')
+  const [translateTo, setTranslateTo] = useState('zh')
+  const [translateKey, setTranslateKey] = useState('')
+  const [translateKeySet, setTranslateKeySet] = useState(false)
+  const [translateSource, setTranslateSource] = useState('')
+  const [translateOut, setTranslateOut] = useState('')
+  const [translateRev, setTranslateRev] = useState(-1)
+  const [translateBusy, setTranslateBusy] = useState(false)
+  const [bilingual, setBilingual] = useState(false)
+  const [peek, setPeek] = useState(false)
   const [scroll, setScroll] = useState<ScrollState | null>(null)
   const scrollRun = useRef(false)
   const [rec, setRec] = useState<{
@@ -605,6 +619,62 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setOcrBusy(false)
     }
   }
+  async function openTranslate() {
+    if (!data.region) return
+    setError('')
+    setTranslateOpen(true)
+    try {
+      const config = await native.translateConfig()
+      setTranslateUrl(config.url)
+      setTranslateFrom(config.source || 'auto')
+      setTranslateTo(config.target || 'zh')
+      setTranslateKeySet(config.has_key)
+      setTranslateKey('')
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function saveTranslate() {
+    try {
+      await native.translateSave(
+        translateUrl,
+        translateFrom,
+        translateTo,
+        translateKey ? translateKey : null,
+      )
+      if (translateKey) setTranslateKeySet(true)
+      setTranslateKey('')
+      setNotice(t('已保存翻译设置', 'Translation settings saved'))
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function runTranslate() {
+    if (!data.region || translateBusy) return
+    const next = writing ? await finishText() : data
+    if (!next?.region) return
+    if (translateRev === next.revision && translateOut) return
+    setTranslateBusy(true)
+    setError('')
+    try {
+      await native.translateSave(
+        translateUrl,
+        translateFrom,
+        translateTo,
+        translateKey ? translateKey : null,
+      )
+      const source = pin?.history ? 'draft' : pin ? 'pin' : 'capture'
+      const result = await native.translateText(source, id, next.revision)
+      setTranslateSource(result.source)
+      setTranslateOut(result.translated)
+      setTranslateRev(next.revision)
+      setPeek(false)
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    } finally {
+      setTranslateBusy(false)
+    }
+  }
   async function copyRecognized(text: string) {
     try {
       await native.copyText(text)
@@ -954,6 +1024,31 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     const limit = prefs.format === 'gif' ? 60 : 600
     if (rec?.phase === 'run' && recTime >= limit) void stopRecord()
   }, [rec?.phase, recTime, prefs.format])
+  useEffect(() => {
+    const typing = (target: EventTarget | null) =>
+      target instanceof HTMLElement && !!target.closest('input, textarea, select')
+    const down = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || e.repeat || typing(e.target)) return
+      if (translateOut && translateRev === data.revision) setPeek(true)
+    }
+    const up = (e: KeyboardEvent) => {
+      if (e.key === ' ') setPeek(false)
+    }
+    window.addEventListener('keydown', down, true)
+    window.addEventListener('keyup', up, true)
+    return () => {
+      window.removeEventListener('keydown', down, true)
+      window.removeEventListener('keyup', up, true)
+    }
+  }, [translateOut, translateRev, data.revision])
+  useEffect(() => {
+    if (translateRev >= 0 && translateRev !== data.revision) {
+      setTranslateOut('')
+      setTranslateSource('')
+      setTranslateRev(-1)
+      setPeek(false)
+    }
+  }, [data.revision, translateRev])
   useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || composing.current || !meta) return
@@ -970,6 +1065,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         if (k === 'escape') {
           e.preventDefault()
           setOcr(null)
+        }
+        return
+      }
+      if (translateOpen) {
+        if (k === 'escape') {
+          e.preventDefault()
+          setTranslateOpen(false)
+        } else if (k === ' ' && translateOut && translateRev === data.revision) {
+          e.preventDefault()
+          setPeek(true)
         }
         return
       }
@@ -1067,6 +1172,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         e.preventDefault()
         void readText()
       }
+      if (data.region && !cmd && !e.altKey && !e.repeat && k === 't') {
+        e.preventDefault()
+        void openTranslate()
+      }
       if (!pin && data.region && !cmd && !e.altKey && !e.repeat && k === 'l') {
         e.preventDefault()
         void beginScroll()
@@ -1150,6 +1259,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         if (rec && rec.phase !== 'done') return
         if (writing) {
           if (!composing.current) discardText()
+        } else if (translateOpen) {
+          setTranslateOpen(false)
         } else if (focus !== undefined || active.current?.editing) {
           abortDrag()
           setFocus(undefined)
@@ -1388,6 +1499,15 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             onClick={() => void readText()}
           >
             <ScanText />
+          </button>
+          <button
+            title={t('翻译 (T)', 'Translate (T)')}
+            aria-label={t('翻译', 'Translate')}
+            aria-pressed={translateOpen}
+            disabled={!data.region}
+            onClick={() => void openTranslate()}
+          >
+            <Languages />
           </button>
           {!pin && (
             <button
@@ -1699,6 +1819,43 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             void native.scrollCancel(id)
             setScroll(null)
           }}
+        />
+      )}
+      {translateOut && translateRev === data.revision && !peek && rect && (
+        <div
+          className="translate-cover"
+          style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+          title={translateSource}
+        >
+          {translateOut}
+        </div>
+      )}
+      {translateOpen && (
+        <TranslateSheet
+          url={translateUrl}
+          sourceLang={translateFrom}
+          targetLang={translateTo}
+          keySet={translateKeySet}
+          apiKey={translateKey}
+          sourceText={translateSource}
+          translated={translateOut}
+          bilingual={bilingual}
+          busy={translateBusy}
+          setUrl={setTranslateUrl}
+          setSourceLang={(lang) => {
+            setTranslateFrom(lang)
+            setTranslateOut('')
+          }}
+          setTargetLang={(lang) => {
+            setTranslateTo(lang)
+            setTranslateOut('')
+          }}
+          setApiKey={setTranslateKey}
+          setBilingual={setBilingual}
+          save={() => void saveTranslate()}
+          run={() => void runTranslate()}
+          copy={() => void copyRecognized(translateOut)}
+          close={() => setTranslateOpen(false)}
         />
       )}
       {ocr && (

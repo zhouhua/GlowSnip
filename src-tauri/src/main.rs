@@ -16,6 +16,7 @@ mod session;
 #[cfg(feature = "smoke-test")]
 mod smoke;
 mod text;
+mod translate;
 mod vault;
 
 use session::{Action, Edit, Region, Result, Session};
@@ -467,6 +468,193 @@ async fn recognize(
 #[tauri::command(rename = "copy_text")]
 fn copy_plain(text: String) -> Result<()> {
     copy_text(text)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct TranslatePrefs {
+    url: String,
+    source: String,
+    target: String,
+}
+
+#[derive(serde::Serialize)]
+struct TranslateConfig {
+    url: String,
+    source: String,
+    target: String,
+    has_key: bool,
+}
+
+#[derive(serde::Serialize)]
+struct TranslateResult {
+    source: String,
+    translated: String,
+}
+
+fn translate_alive(
+    window: &WebviewWindow,
+    state: &Desktop,
+    source: &str,
+    id: u64,
+    revision: u64,
+) -> Result<()> {
+    match source {
+        "capture" => state.access(window.label(), id, |a| {
+            if a.data.edit.revision != revision {
+                Err("stale")
+            } else {
+                Ok(())
+            }
+        }),
+        "draft" => {
+            home(window)?;
+            history::rendered(window.app_handle(), id, revision).map(|_| ())
+        }
+        "pin" => pin::rendered(window, id, revision).map(|_| ()),
+        _ => Err("translate"),
+    }
+}
+
+fn translate_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
+    let dir = app.path().app_data_dir().map_err(|_| "storage")?;
+    std::fs::create_dir_all(&dir).map_err(|_| "storage")?;
+    Ok(dir)
+}
+
+fn load_translate_prefs(app: &tauri::AppHandle) -> TranslatePrefs {
+    let fallback = TranslatePrefs {
+        url: String::new(),
+        source: "auto".into(),
+        target: "zh".into(),
+    };
+    let Ok(dir) = translate_dir(app) else {
+        return fallback;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("translate.json")) else {
+        return fallback;
+    };
+    serde_json::from_str(&text).unwrap_or(fallback)
+}
+
+fn load_translate_key(app: &tauri::AppHandle) -> Result<String> {
+    let path = translate_dir(app)?.join("translate-key");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Ok(String::new());
+    };
+    let plain = vault::protect(&bytes, false)?;
+    String::from_utf8(plain).map_err(|_| "storage")
+}
+
+#[tauri::command]
+fn translate_config(app: tauri::AppHandle) -> Result<TranslateConfig> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let prefs = load_translate_prefs(&app);
+    Ok(TranslateConfig {
+        has_key: translate_dir(&app)
+            .map(|dir| dir.join("translate-key").is_file())
+            .unwrap_or(false),
+        url: prefs.url,
+        source: prefs.source,
+        target: prefs.target,
+    })
+}
+
+#[tauri::command]
+fn translate_save(
+    app: tauri::AppHandle,
+    url: String,
+    source: String,
+    target: String,
+    key: Option<String>,
+) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let url = if url.trim().is_empty() {
+        String::new()
+    } else {
+        translate::endpoint(&url)?.to_string()
+    };
+    translate::language(&source, true)?;
+    translate::language(&target, false)?;
+    let dir = translate_dir(&app)?;
+    let prefs = TranslatePrefs {
+        url,
+        source,
+        target,
+    };
+    std::fs::write(
+        dir.join("translate.json"),
+        serde_json::to_vec(&prefs).map_err(|_| "storage")?,
+    )
+    .map_err(|_| "storage")?;
+    if let Some(key) = key {
+        let path = dir.join("translate-key");
+        if key.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else if key.chars().count() <= 500 {
+            let sealed = vault::protect(key.as_bytes(), true)?;
+            std::fs::write(path, sealed).map_err(|_| "storage")?;
+        } else {
+            return Err("translate");
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn translate_text(
+    window: WebviewWindow,
+    source: String,
+    id: u64,
+    revision: u64,
+    state: State<'_, Desktop>,
+) -> Result<TranslateResult> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let image = match source.as_str() {
+        "capture" => state.access(window.label(), id, |a| {
+            if a.data.edit.revision != revision {
+                return Err("stale");
+            }
+            a.data.render(revision)
+        })?,
+        "draft" => {
+            home(&window)?;
+            history::rendered(window.app_handle(), id, revision)?
+        }
+        "pin" => pin::rendered(&window, id, revision)?,
+        _ => return Err("translate"),
+    };
+    let text = tauri::async_runtime::spawn_blocking(move || {
+        let lines = ocr::recognize(&image)?;
+        Ok::<_, &'static str>(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })
+    .await
+    .map_err(|_| "translate")??;
+    translate_alive(&window, &state, &source, id, revision)?;
+    let app = window.app_handle().clone();
+    let prefs = load_translate_prefs(&app);
+    let key = load_translate_key(&app)?;
+    let url = translate::endpoint(&prefs.url)?.to_string();
+    let body = translate::payload(&text, &prefs.source, &prefs.target, &key)?;
+    let translated = tauri::async_runtime::spawn_blocking(move || translate::post(&url, &body))
+        .await
+        .map_err(|_| "translate")??;
+    translate_alive(&window, &state, &source, id, revision)?;
+    Ok(TranslateResult {
+        source: text,
+        translated,
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -1251,6 +1439,9 @@ fn main() {
             export,
             recognize,
             copy_plain,
+            translate_config,
+            translate_save,
+            translate_text,
             scroll_begin,
             scroll_step,
             scroll_hold,

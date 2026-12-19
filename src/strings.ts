@@ -89,6 +89,13 @@ export const errorText = (err: unknown) => {
       return t('长图已达到尺寸上限。', 'The long capture reached its size limit.')
     case 'record':
       return t('无法完成本次录制。', 'Cannot finish this recording.')
+    case 'translate':
+      return t('翻译没有完成。', 'Translation did not finish.')
+    case 'translateUrl':
+      return t(
+        '请填写 https 地址。只有本机服务可以使用 http。',
+        'Use an https address. Plain http is allowed only for a service on this machine.',
+      )
     case 'recordLarge':
       return t(
         '选区过大或过小，无法录制。',

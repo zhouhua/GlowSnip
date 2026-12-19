@@ -188,6 +188,12 @@ export const native = {
   recognize: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
     invoke<OcrLine[]>('recognize', { source, id, revision }),
   copyText: (text: string) => invoke<void>('copy_text', { text }),
+  translateConfig: () =>
+    invoke<{ url: string; source: string; target: string; has_key: boolean }>('translate_config'),
+  translateSave: (url: string, source: string, target: string, key: string | null) =>
+    invoke<void>('translate_save', { url, source, target, key }),
+  translateText: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
+    invoke<{ source: string; translated: string }>('translate_text', { source, id, revision }),
   scrollBegin: (id: number, revision: number) => invoke<ScrollState>('scroll_begin', { id, revision }),
   scrollStep: (id: number, forward: boolean) => invoke<ScrollState>('scroll_step', { id, forward }),
   scrollHold: (id: number) => invoke<ScrollState>('scroll_hold', { id }),

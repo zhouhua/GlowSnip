@@ -2,6 +2,12 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
+## 0.6.0 本地试用
+
+- 选区可以翻译。打开面板不会发送。翻译先把马赛克、模糊和实色遮挡合并进画面，再在本机识别文字，只把识别出的文字发到你填写的服务地址。图片和排版留在本机。
+- 服务地址须为 https。只有本机的 localhost、127.0.0.1 或 [::1] 可以使用 http。接口密钥用系统保护存放，不写进普通配置。原文和译文语言可选，目标语言不能为自动。
+- 译文盖在选区上。按住空格查看原图，悬停可看到原文。面板里可以并排对照、复制译文。选区、遮挡或语言改变后，上次译文作废。按 T 打开翻译，按 Esc 关闭面板，不结束截图。本批使用自备服务，没有官方翻译额度，也不导出译图。
+
 ## 0.5.0 本地试用
 
 - 同一选区可以录成 MP4 或 GIF。GIF 约 15 帧、循环播放，最长 60 秒。MP4 仍是 30 帧、最长 10 分钟。
@@ -130,7 +136,7 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 ## 实现范围
 
 - Rust 持有原帧、会话版本和已提交的编辑。预览启动时通过二进制 IPC 传一次像素副本，拖动和动画不逐帧传图。React 与 WebView 负责手势、SVG 预览和 CSS 流光。无标注直接裁切。文字使用系统字体，在 WebView 内按实际倍率单独栅格化，Rust 校验图层尺寸和内容格式，再由 Skia CPU 与其他标注合成。PNG 不附带文字原文或撤销记录。编辑预览与成图可能存在抗锯齿差异。GPU / SkSL 渲染尚未接入。
-- macOS 并发请求各显示器的 ScreenCaptureKit 图像，Windows 用 GDI 逐屏抓取。两端都在所有捕获完成后才显示选区，各屏取帧时间可能有差异。暂不支持跨屏拼接一个选区。当前选区可离线识别文字，可以滚动拼接成长图，也可以把选区录成 MP4 或 GIF。尚未实现内容级选区识别、历史全文搜索、贴图分组、翻译、AI，以及录制时的系统声音、麦克风和实时标注。
+- macOS 并发请求各显示器的 ScreenCaptureKit 图像，Windows 用 GDI 逐屏抓取。两端都在所有捕获完成后才显示选区，各屏取帧时间可能有差异。暂不支持跨屏拼接一个选区。当前选区可离线识别文字，可以滚动拼接成长图，也可以把选区录成 MP4 或 GIF。翻译走自备服务，只发送遮挡后识别出的文字。尚未实现内容级选区识别、历史全文搜索、贴图分组、官方翻译服务、译图导出、AI，以及录制时的系统声音、麦克风和实时标注。
 - 工程内的山景练习图来自 [GlowSnip 自有 Figma 插画](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-10)。流光使用已有光谱配色，图标见 `public/mark.svg`。直接依赖声明见 [THIRD_PARTY_NOTICES](src-tauri/THIRD_PARTY_NOTICES.txt)。构建不依赖外部设计文件或博客。
 
 ## 可复用的权限引导
