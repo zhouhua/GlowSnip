@@ -87,7 +87,9 @@
     [data-action='translate'],
     [data-action='ai'],
     [data-action='turn'],
-    [data-action='flip']
+    [data-action='flip'],
+    [data-action='flipv'],
+    [data-action='pick']
   ) {
   display: none;
 }

@@ -411,6 +411,32 @@ pub async fn history(window: WebviewWindow, change: Change) -> Result<Catalog> {
     home(&window)?;
     with(window.app_handle(), |lib| lib.update(change))
 }
+#[derive(serde::Serialize)]
+pub struct HistoryText {
+    id: u64,
+    title: String,
+    text: String,
+}
+#[tauri::command]
+pub async fn history_texts(window: WebviewWindow, ids: Vec<u64>) -> Result<Vec<HistoryText>> {
+    home(&window)?;
+    if ids.is_empty() || ids.len() > 50 {
+        return Err("ocr");
+    }
+    with(window.app_handle(), |lib| {
+        lib.index_missing()?;
+        ids.into_iter()
+            .map(|id| {
+                let entry = lib.catalog.get(id)?;
+                Ok(HistoryText {
+                    id,
+                    title: entry.title.clone(),
+                    text: entry.ocr.clone(),
+                })
+            })
+            .collect()
+    })
+}
 #[tauri::command]
 pub async fn history_image(window: WebviewWindow, id: u64, thumbnail: bool) -> Result<Response> {
     home(&window)?;

@@ -241,6 +241,11 @@ export function PinSmart({ id, revision, mode, close }: Props) {
           codes={codes}
           change={setOcrText}
           copy={(text) => void copyRecognized(text)}
+          saveTable={(rows) =>
+            void native.saveTable(rows).catch((e) => {
+              if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+            })
+          }
           close={close}
         />
       )}

@@ -160,6 +160,9 @@ export const native = {
   exportMany: (ids: number[]) =>
     invoke<{ written: number; failed: number }>('export_many', { ids }),
   history: (change: Change) => invoke<Catalog>('history', { change }),
+  historyTexts: (ids: number[]) =>
+    invoke<{ id: number; title: string; text: string }[]>('history_texts', { ids }),
+  saveTable: (rows: string[][]) => invoke<void>('save_table', { rows }),
   onHistory: (fn: () => void) => listen('history-changed', fn),
   historyImage: (id: number, thumbnail: boolean) =>
     invoke<ArrayBuffer>('history_image', { id, thumbnail }),

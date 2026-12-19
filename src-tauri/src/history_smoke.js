@@ -118,8 +118,12 @@ let step = 0
   q('.multi-select').click()
   await wait(() => q('.batch-bar'))
   q('.batch-bar button').click()
-  await wait(() => q('.batch-bar button:nth-of-type(5):enabled'))
-  q('.batch-bar button:nth-of-type(5)').click()
+  const trash = () =>
+    [...document.querySelectorAll('.batch-bar button')].find((b) =>
+      /删除所选普通记录|Delete non-favorites/.test(b.title),
+    )
+  await wait(() => trash() && !trash().disabled)
+  trash().click()
   await wait(() => q('.library-dialog .danger'))
   q('.library-dialog .danger').click()
   await wait(() => cards().length === 1 && q('.star-entry[aria-pressed=true]'))

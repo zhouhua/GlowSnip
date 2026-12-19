@@ -645,6 +645,18 @@
 .batch-bar button:first-child {
   color: var(--accent);
 }
+.history-ocr {
+  width: 100%;
+  min-height: 180px;
+  margin: 8px 0;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 13px/1.5 sans-serif;
+  padding: 8px;
+}
 .check-marker {
   display: grid;
   place-items: center;

@@ -23,6 +23,7 @@ mod text;
 mod translate;
 mod translate_bitmap;
 mod vault;
+mod xlsx;
 
 use session::{Action, Edit, Region, Result, Session};
 use std::sync::{
@@ -332,8 +333,8 @@ fn edit(
 }
 
 fn copy_text(text: String) -> Result<()> {
-    if text.chars().count() > 100_000 {
-        return Err("ocr");
+    if text.chars().count() > 1_000_000 {
+        return Err("copy");
     }
     if cfg!(feature = "smoke-test") {
         return Err("denied");
@@ -509,6 +510,25 @@ fn autostart_get(app: tauri::AppHandle) -> Result<bool> {
 #[tauri::command]
 fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<bool> {
     autostart::set(&autostart_root(&app)?, enabled)
+}
+#[tauri::command]
+async fn save_table(window: WebviewWindow, rows: Vec<Vec<String>>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let label = window.label();
+    if label != "main" && !label.starts_with("capture-") && !label.starts_with("pin-") {
+        return Err("denied");
+    }
+    let bytes = xlsx::workbook(&rows)?;
+    let dest = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_file_name("GlowSnip-table.xlsx")
+        .add_filter("Excel", &["xlsx"])
+        .save_file()
+        .await
+        .ok_or("dismissed")?;
+    std::fs::write(dest.path(), bytes).map_err(|_| "save")
 }
 #[tauri::command(rename = "copy_text")]
 fn copy_plain(text: String) -> Result<()> {
@@ -1838,6 +1858,7 @@ fn main() {
             history::files::export_many,
             history::files::draft_output,
             history::history,
+            history::history_texts,
             history::history_image,
             history::history_output,
             history::history_begin,
@@ -1862,6 +1883,7 @@ fn main() {
             export,
             recognize,
             scan_codes,
+            save_table,
             smoke_mode,
             autostart_get,
             autostart_set,

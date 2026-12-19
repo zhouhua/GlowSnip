@@ -56,7 +56,7 @@ import {
   type Point,
   type Region,
 } from './geometry'
-import { errorText, mod, t } from './strings'
+import { errorText, mod, t, zh } from './strings'
 
 import { clipped, isMask, previewMasks, type Mask } from './redaction'
 import { TextInput, TextTools } from './TextTools'
@@ -150,18 +150,28 @@ type PinEditor = {
   edit: Edit
   finish: (revision?: number) => Promise<void>
 }
-type RecordPrefs = { format: 'mp4' | 'gif'; cursor: boolean; countdown: boolean }
+type RecordPrefs = {
+  format: 'mp4' | 'gif'
+  cursor: boolean
+  countdown: boolean
+  seconds: number
+}
 
 function recordPrefs(): RecordPrefs {
-  const fallback: RecordPrefs = { format: 'mp4', cursor: true, countdown: true }
+  const fallback: RecordPrefs = { format: 'mp4', cursor: true, countdown: true, seconds: 0 }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
     if (!raw) return fallback
     const parsed = JSON.parse(raw) as Partial<RecordPrefs>
+    const format = parsed.format === 'gif' ? 'gif' : 'mp4'
+    const seconds = [0, 15, 30, 60, 180, 300, 600].includes(Number(parsed.seconds))
+      ? Number(parsed.seconds)
+      : 0
     return {
-      format: parsed.format === 'gif' ? 'gif' : 'mp4',
+      format,
       cursor: parsed.cursor !== false,
       countdown: parsed.countdown !== false,
+      seconds: format === 'gif' && seconds > 60 ? 60 : seconds,
     }
   } catch {
     return fallback
@@ -1172,9 +1182,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     }
   }, [prefs])
   useEffect(() => {
-    const limit = prefs.format === 'gif' ? 60 : 600
+    const cap = prefs.format === 'gif' ? 60 : 600
+    const limit = prefs.seconds > 0 ? Math.min(prefs.seconds, cap) : cap
     if (rec?.phase === 'run' && recTime >= limit) void stopRecord()
-  }, [rec?.phase, recTime, prefs.format])
+  }, [rec?.phase, recTime, prefs.format, prefs.seconds])
   useEffect(() => {
     const typing = (target: EventTarget | null) =>
       target instanceof HTMLElement && !!target.closest('input, textarea, select')
@@ -1939,7 +1950,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             <button
               type="button"
               aria-pressed={prefs.format === 'gif'}
-              onClick={() => setPrefs({ ...prefs, format: 'gif' })}
+              onClick={() =>
+                setPrefs({
+                  ...prefs,
+                  format: 'gif',
+                  seconds: prefs.seconds > 60 ? 60 : prefs.seconds,
+                })
+              }
             >
               GIF
             </button>
@@ -1959,6 +1976,23 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               onChange={(e) => setPrefs({ ...prefs, countdown: e.target.checked })}
             />
             {t('倒计时 3 秒', '3 second countdown')}
+          </label>
+          <label>
+            {t('定时结束', 'Stop after')}
+            <select
+              value={prefs.seconds}
+              aria-label={t('定时结束', 'Stop after')}
+              onChange={(e) => setPrefs({ ...prefs, seconds: Number(e.target.value) })}
+            >
+              <option value={0}>{t('直到手动停止', 'Until stopped')}</option>
+              {[15, 30, 60, 180, 300, 600]
+                .filter((n) => prefs.format !== 'gif' || n <= 60)
+                .map((n) => (
+                  <option key={n} value={n}>
+                    {n < 60 ? n + (zh ? ' 秒' : ' s') : n / 60 + (zh ? ' 分钟' : ' min')}
+                  </option>
+                ))}
+            </select>
           </label>
           <div>
             <button type="button" onClick={() => void startRecord()}>
@@ -2110,6 +2144,11 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           codes={codes}
           change={setOcrText}
           copy={(text) => void copyRecognized(text)}
+          saveTable={(rows) =>
+            void native.saveTable(rows).catch((e) => {
+              if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+            })
+          }
           close={() => setOcr(null)}
         />
       )}

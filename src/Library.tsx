@@ -26,6 +26,7 @@ import {
   CheckSquare,
   Square,
   Sparkles,
+  ScanText,
 } from 'lucide-react'
 import {
   native,
@@ -102,6 +103,7 @@ export function Library(props: Props) {
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
   const [draft, setDraft] = useState<Draft>()
+  const [texts, setTexts] = useState<string | null>(null)
   const pending = useRef(false)
   const serial = useRef(0)
   const search = useRef<HTMLInputElement>(null)
@@ -664,6 +666,28 @@ export function Library(props: Props) {
               <Download />
             </button>
             <button
+              title={t('识别所选文字', 'Recognize selected text')}
+              disabled={!choices.length || working}
+              onClick={() => {
+                setWorking(true)
+                const ids = choices.map((item) => item.id)
+                void (async () => {
+                  const rows = []
+                  for (let i = 0; i < ids.length; i += 50)
+                    rows.push(...(await native.historyTexts(ids.slice(i, i + 50))))
+                  setTexts(
+                    rows
+                      .map((row) => (row.title ? row.title + '\n' : '') + (row.text || ''))
+                      .join('\n\n'),
+                  )
+                })()
+                  .catch((e) => setFailure(errorText(e)))
+                  .finally(() => setWorking(false))
+              }}
+            >
+              <ScanText />
+            </button>
+            <button
               title={t('删除所选普通记录', 'Delete non-favorites')}
               disabled={!ordinary.length || working}
               onClick={() =>
@@ -877,6 +901,40 @@ export function Library(props: Props) {
         </div>
       )}
       {props.children}
+      {texts !== null && (
+        <Modal close={() => setTexts(null)}>
+          <h2>{t('识别文字', 'Recognized text')}</h2>
+          <p>
+            {t(
+              '只读取已经合并遮挡的历史画面，文字留在本机。',
+              'Only flattened history images are read, and the text stays on this device.',
+            )}
+          </p>
+          <textarea
+            className="history-ocr"
+            value={texts}
+            readOnly
+            aria-label={t('识别结果', 'Recognized text')}
+          />
+          <footer>
+            <button
+              className="primary"
+              disabled={!texts.trim()}
+              onClick={() =>
+                void native.copyText(texts).then(
+                  () => setMessage(t('已复制文字', 'Text copied')),
+                  (e) => {
+                    if (String(e) !== 'denied') setFailure(errorText(e))
+                  },
+                )
+              }
+            >
+              {t('复制文字', 'Copy text')}
+            </button>
+            <button onClick={() => setTexts(null)}>{t('关闭', 'Close')}</button>
+          </footer>
+        </Modal>
+      )}
       {enlarged && (
         <Modal large close={() => setPreview(undefined)}>
           <Picture key={enlarged.id} item={enlarged} full />

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { findTokens, mergeBreaks, mergeLines, toMarkdown } from './ocrText'
+import { tableGrid, toCsv } from './ocrTable'
 import type { OcrLine } from './native'
 import { t } from './strings'
 
@@ -12,9 +13,11 @@ type Props = {
   codes?: Code[]
   change: (text: string) => void
   copy: (text: string) => void
+  saveTable?: (rows: string[][]) => void
   close: () => void
 }
-export function OcrSheet({ text, line, busy, lines, codes, change, copy, close }: Props) {
+export function OcrSheet({ text, line, busy, lines, codes, change, copy, saveTable, close }: Props) {
+  const table = lines ? tableGrid(lines) : null
   const area = useRef<HTMLTextAreaElement>(null)
   const textRef = useRef(text)
   textRef.current = text
@@ -91,6 +94,12 @@ export function OcrSheet({ text, line, busy, lines, codes, change, copy, close }
         >
           {t('复制 Markdown', 'Copy Markdown')}
         </button>
+        {table && (
+          <button onClick={() => copy(toCsv(table))}>{t('复制表格', 'Copy table')}</button>
+        )}
+        {table && saveTable && (
+          <button onClick={() => saveTable(table)}>{t('保存 Excel', 'Save Excel')}</button>
+        )}
         <button className="primary" disabled={!text.trim()} onClick={() => copy(text)}>
           {t('复制文字', 'Copy text')}
         </button>

@@ -16,6 +16,8 @@ import {
   Ellipsis,
   RotateCw,
   FlipHorizontal,
+  FlipVertical,
+  Pipette,
   ScanText,
   Languages,
   Sparkles,
@@ -26,6 +28,7 @@ import { SaveSheet } from './SaveSheet'
 import { Editor } from './Editor'
 import { PinSmart } from './PinSmart'
 import { clamp } from './geometry'
+import { colorText } from './colors'
 import { t, errorText, mod } from './strings'
 import './pin.css'
 
@@ -37,6 +40,8 @@ export function PinnedImage({ id }: { id: number }) {
   const [notice, setNotice] = useState('')
   const [sheet, setSheet] = useState(false)
   const [smart, setSmart] = useState<'ocr' | 'translate' | 'ai'>()
+  const [pick, setPick] = useState(false)
+  const [pickMode, setPickMode] = useState(0)
   const handoff = useRef(false)
   const pending = useRef(false)
   const lastPress = useRef({ time: -1000, x: 0, y: 0 })
@@ -132,7 +137,12 @@ export function PinnedImage({ id }: { id: number }) {
       const k = e.key.toLowerCase()
       if (k === 'escape') {
         if (smart) setSmart(undefined)
+        else if (pick) setPick(false)
         else void run({ op: 'close' })
+      }
+      if (pick && k === 'tab') {
+        e.preventDefault()
+        setPickMode((mode) => (mode + 1) % 4)
       }
       if ((e.ctrlKey || e.metaKey) && ['s', 'c', 'e'].includes(k)) {
         e.preventDefault()
@@ -179,7 +189,7 @@ export function PinnedImage({ id }: { id: number }) {
       window.removeEventListener('keydown', key)
       window.removeEventListener('wheel', wheel)
     }
-  }, [info, sheet, smart])
+  }, [info, sheet, smart, pick])
   if (info?.edit && image) return <Editor id={id} pin={{ image, edit: info.edit, finish }} />
   function toggleMenu(x: number, y: number) {
     setMenu(
@@ -187,7 +197,7 @@ export function PinnedImage({ id }: { id: number }) {
         ? undefined
         : {
             left: clamp(x - 52, 4, innerWidth - 108),
-            top: clamp(y - 52, 4, Math.max(4, innerHeight - 220)),
+            top: clamp(y - 52, 4, Math.max(4, innerHeight - 280)),
           },
     )
   }
@@ -198,6 +208,8 @@ export function PinnedImage({ id }: { id: number }) {
     ['ai', Sparkles, t('AI 助手', 'AI assistant')],
     ['turn', RotateCw, t('顺时针旋转', 'Rotate clockwise')],
     ['flip', FlipHorizontal, t('水平翻转', 'Flip horizontal')],
+    ['flipv', FlipVertical, t('垂直翻转', 'Flip vertical')],
+    ['pick', Pipette, t('取色', 'Pick color')],
     ['copy', Copy, t('复制', 'Copy') + ' · ' + mod + '+C'],
     ['save', Download, t('保存', 'Save') + ' · ' + mod + '+S'],
     ['zoom', Maximize2, t('恢复原始大小', 'Actual size')],
@@ -242,11 +254,34 @@ export function PinnedImage({ id }: { id: number }) {
       <canvas
         ref={canvas}
         className="pin-image"
-        style={{ cursor: info?.locked ? 'default' : undefined }}
+        style={{ cursor: pick ? 'crosshair' : info?.locked ? 'default' : undefined }}
         onMouseDown={(e) => {
           if (e.button !== 0 || !info) return
           if (menu) {
             setMenu(undefined)
+            return
+          }
+          if (pick && image) {
+            const box = e.currentTarget.getBoundingClientRect()
+            const x = Math.min(
+              image.width - 1,
+              Math.max(0, Math.floor(((e.clientX - box.left) / box.width) * image.width)),
+            )
+            const y = Math.min(
+              image.height - 1,
+              Math.max(0, Math.floor(((e.clientY - box.top) / box.height) * image.height)),
+            )
+            const i = (y * image.width + x) * 4
+            const color = (image.data[i] << 16) | (image.data[i + 1] << 8) | image.data[i + 2]
+            void native.copyText(colorText(color, pickMode)).then(
+              () => {
+                setNotice(colorText(color, pickMode))
+                setPick(false)
+              },
+              (err) => {
+                if (String(err) !== 'denied') setNotice(errorText(err))
+              },
+            )
             return
           }
           if (info.locked) return
@@ -280,8 +315,11 @@ export function PinnedImage({ id }: { id: number }) {
               <button
                 data-action={op}
                 disabled={
-                  (info.locked && ['edit', 'zoom', 'fold', 'turn', 'flip'].includes(op)) ||
-                  (info.folded && ['edit', 'zoom', 'turn', 'flip', 'ocr', 'translate', 'ai'].includes(op))
+                  (info.locked && ['edit', 'zoom', 'fold', 'turn', 'flip', 'flipv'].includes(op)) ||
+                  (info.folded &&
+                    ['edit', 'zoom', 'turn', 'flip', 'flipv', 'ocr', 'translate', 'ai', 'pick'].includes(
+                      op,
+                    ))
                 }
                 aria-label={label}
                 title={label}
@@ -304,6 +342,12 @@ export function PinnedImage({ id }: { id: number }) {
                     setSmart(op)
                   } else if (op === 'turn') void run({ op: 'turn', clockwise: true })
                   else if (op === 'flip') void run({ op: 'flip', horizontal: true })
+                  else if (op === 'flipv') void run({ op: 'flip', horizontal: false })
+                  else if (op === 'pick') {
+                    setMenu(undefined)
+                    setPick(true)
+                    setNotice(t('单击取色，Tab 切换格式', 'Click to pick, Tab to change format'))
+                  }
                   else void run(op === 'zoom' ? { op, value: 1, x: 0.5, y: 0.5 } : { op })
                 }}
               >
