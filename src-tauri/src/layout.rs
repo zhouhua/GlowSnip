@@ -1,0 +1,251 @@
+//! Content blocks on a frozen frame. Geometry only; no pixels leave this module.
+use crate::session::Region;
+use image::RgbaImage;
+
+const MAX_SIDE: u32 = 240;
+const MAX_REGIONS: usize = 64;
+const MIN_SIDE: u32 = 12;
+
+pub fn regions(image: &RgbaImage) -> Vec<Region> {
+    let (width, height) = image.dimensions();
+    if width < MIN_SIDE || height < MIN_SIDE {
+        return Vec::new();
+    }
+    let scale = (MAX_SIDE as f32 / width.max(height) as f32).min(1.0);
+    let dw = ((width as f32 * scale).round() as u32).max(1);
+    let dh = ((height as f32 * scale).round() as u32).max(1);
+    let small = if dw == width && dh == height {
+        image.clone()
+    } else {
+        image::imageops::resize(image, dw, dh, image::imageops::FilterType::Triangle)
+    };
+    let bg = border_median(&small);
+    let mut ink = vec![false; (dw * dh) as usize];
+    for y in 0..dh {
+        for x in 0..dw {
+            ink[(y * dw + x) as usize] = is_ink(&small, x, y, bg);
+        }
+    }
+    dilate(&mut ink, dw, dh);
+    let mut boxes = components(&ink, dw, dh);
+    boxes.retain(|r| {
+        r.w >= 4
+            && r.h >= 4
+            && u64::from(r.w) * u64::from(r.h) * 100 < u64::from(dw) * u64::from(dh) * 92
+    });
+    boxes.sort_by_key(|r| r.w * r.h);
+    boxes.dedup_by(|a, b| same(*a, *b));
+    boxes.truncate(MAX_REGIONS);
+    boxes
+        .into_iter()
+        .filter_map(|r| scale_up(r, dw, dh, width, height))
+        .filter(|r| r.inside(width, height) && r.w >= MIN_SIDE && r.h >= MIN_SIDE)
+        .collect()
+}
+
+fn same(a: Region, b: Region) -> bool {
+    a.x.abs_diff(b.x) <= 1
+        && a.y.abs_diff(b.y) <= 1
+        && a.w.abs_diff(b.w) <= 2
+        && a.h.abs_diff(b.h) <= 2
+}
+
+fn scale_up(r: Region, dw: u32, dh: u32, width: u32, height: u32) -> Option<Region> {
+    let x = r.x.saturating_mul(width) / dw;
+    let y = r.y.saturating_mul(height) / dh;
+    let right = (r.x + r.w).saturating_mul(width).div_ceil(dw);
+    let bottom = (r.y + r.h).saturating_mul(height).div_ceil(dh);
+    let w = right.saturating_sub(x).min(width.saturating_sub(x));
+    let h = bottom.saturating_sub(y).min(height.saturating_sub(y));
+    (w > 0 && h > 0).then_some(Region { x, y, w, h })
+}
+
+fn border_median(image: &RgbaImage) -> [u8; 3] {
+    let (w, h) = image.dimensions();
+    let mut samples = Vec::new();
+    let push = |x, y, samples: &mut Vec<[u8; 3]>| {
+        let p = image.get_pixel(x, y).0;
+        samples.push([p[0], p[1], p[2]]);
+    };
+    for x in 0..w {
+        push(x, 0, &mut samples);
+        if h > 1 {
+            push(x, h - 1, &mut samples);
+        }
+    }
+    for y in 1..h.saturating_sub(1) {
+        push(0, y, &mut samples);
+        if w > 1 {
+            push(w - 1, y, &mut samples);
+        }
+    }
+    if samples.is_empty() {
+        return [0, 0, 0];
+    }
+    let mut out = [0u8; 3];
+    for c in 0..3 {
+        let mut vals: Vec<u8> = samples.iter().map(|p| p[c]).collect();
+        vals.sort_unstable();
+        out[c] = vals[vals.len() / 2];
+    }
+    out
+}
+
+fn dist(p: [u8; 4], bg: [u8; 3]) -> u32 {
+    p[0].abs_diff(bg[0]) as u32 + p[1].abs_diff(bg[1]) as u32 + p[2].abs_diff(bg[2]) as u32
+}
+
+fn is_ink(image: &RgbaImage, x: u32, y: u32, bg: [u8; 3]) -> bool {
+    let p = image.get_pixel(x, y).0;
+    if dist(p, bg) >= 48 {
+        return true;
+    }
+    let (w, h) = image.dimensions();
+    let mut contrast = 0u32;
+    if x > 0 {
+        contrast = contrast.max(dist(p, rgb(image.get_pixel(x - 1, y).0)));
+    }
+    if y > 0 {
+        contrast = contrast.max(dist(p, rgb(image.get_pixel(x, y - 1).0)));
+    }
+    if x + 1 < w {
+        contrast = contrast.max(dist(p, rgb(image.get_pixel(x + 1, y).0)));
+    }
+    if y + 1 < h {
+        contrast = contrast.max(dist(p, rgb(image.get_pixel(x, y + 1).0)));
+    }
+    contrast >= 36
+}
+
+fn rgb(p: [u8; 4]) -> [u8; 3] {
+    [p[0], p[1], p[2]]
+}
+
+fn dilate(ink: &mut [bool], w: u32, h: u32) {
+    let src = ink.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            if src[(y * w + x) as usize] {
+                continue;
+            }
+            let mut hit = false;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx >= 0 && ny >= 0 && nx < w as i32 && ny < h as i32 {
+                        hit |= src[(ny as u32 * w + nx as u32) as usize];
+                    }
+                }
+            }
+            ink[(y * w + x) as usize] = hit;
+        }
+    }
+}
+
+fn components(ink: &[bool], w: u32, h: u32) -> Vec<Region> {
+    let mut seen = vec![false; ink.len()];
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let start = (y * w + x) as usize;
+            if !ink[start] || seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            stack.push((x, y));
+            let mut min_x = x;
+            let mut min_y = y;
+            let mut max_x = x;
+            let mut max_y = y;
+            let mut area = 0u32;
+            while let Some((cx, cy)) = stack.pop() {
+                area += 1;
+                min_x = min_x.min(cx);
+                min_y = min_y.min(cy);
+                max_x = max_x.max(cx);
+                max_y = max_y.max(cy);
+                for (nx, ny) in [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ] {
+                    if nx < w && ny < h {
+                        let i = (ny * w + nx) as usize;
+                        if ink[i] && !seen[i] {
+                            seen[i] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            if area >= 8 {
+                out.push(Region {
+                    x: min_x,
+                    y: min_y,
+                    w: max_x - min_x + 1,
+                    h: max_y - min_y + 1,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    fn fill(image: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, color: [u8; 4]) {
+        for py in y..y + h {
+            for px in x..x + w {
+                image.put_pixel(px, py, Rgba(color));
+            }
+        }
+    }
+
+    fn covers(found: &[Region], x: u32, y: u32, w: u32, h: u32) -> bool {
+        found.iter().any(|r| {
+            let left = r.x.max(x);
+            let top = r.y.max(y);
+            let right = (r.x + r.w).min(x + w);
+            let bottom = (r.y + r.h).min(y + h);
+            if right <= left || bottom <= top {
+                return false;
+            }
+            let overlap = u64::from(right - left) * u64::from(bottom - top);
+            overlap * 10 >= u64::from(w) * u64::from(h) * 7
+        })
+    }
+
+    #[test]
+    fn flat_frame_has_no_content_block() {
+        let image = RgbaImage::from_pixel(80, 60, Rgba([240, 240, 240, 255]));
+        assert!(regions(&image).is_empty());
+    }
+
+    #[test]
+    fn two_separated_blocks_are_found_and_stay_inside() {
+        let mut image = RgbaImage::from_pixel(200, 160, Rgba([255, 255, 255, 255]));
+        fill(&mut image, 20, 20, 40, 30, [20, 20, 20, 255]);
+        fill(&mut image, 120, 90, 50, 40, [30, 80, 180, 255]);
+        let found = regions(&image);
+        assert!(covers(&found, 20, 20, 40, 30), "{found:?}");
+        assert!(covers(&found, 120, 90, 50, 40), "{found:?}");
+        assert!(found.iter().all(|r| r.inside(200, 160)));
+        assert!(found.iter().all(|r| r.w < 200 || r.h < 160));
+    }
+
+    #[test]
+    fn nested_block_keeps_the_inner_rectangle() {
+        let mut image = RgbaImage::from_pixel(160, 120, Rgba([250, 250, 250, 255]));
+        fill(&mut image, 16, 16, 120, 88, [40, 40, 40, 255]);
+        fill(&mut image, 40, 36, 48, 32, [220, 40, 40, 255]);
+        let found = regions(&image);
+        assert!(covers(&found, 40, 36, 48, 32), "{found:?}");
+        assert!(found.iter().all(|r| r.inside(160, 120)));
+    }
+}

@@ -67,6 +67,8 @@ pub struct Entry {
     #[serde(default)]
     ocr_ready: bool,
     kind: Kind,
+    #[serde(default)]
+    source: String,
 }
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -220,9 +222,12 @@ impl Library {
         Ok(())
     }
     fn insert(&mut self, doc: &Session, kind: Kind, time: u64) -> Result<()> {
-        self.insert_id(doc, kind, time).map(|_| ())
+        self.insert_from(doc, kind, time, "").map(|_| ())
     }
     fn insert_id(&mut self, doc: &Session, kind: Kind, time: u64) -> Result<u64> {
+        self.insert_from(doc, kind, time, "")
+    }
+    fn insert_from(&mut self, doc: &Session, kind: Kind, time: u64, source: &str) -> Result<u64> {
         if !self.catalog.policy.enabled && !matches!(kind, Kind::Edit | Kind::Import) {
             return Ok(0);
         }
@@ -259,6 +264,7 @@ impl Library {
             tags: vec![],
             ocr: Self::index_text(&rendered),
             ocr_ready: true,
+            source: source.trim().chars().take(200).collect(),
         });
         next.prune(time);
         if next.get(id).is_err() {
@@ -395,8 +401,8 @@ pub fn keep_favorite(app: &AppHandle, doc: Session) -> Result<()> {
 pub fn excluded(app: &AppHandle, source: &str) -> bool {
     with(app, |lib| Ok(lib.catalog.policy.excludes(source))).unwrap_or(false)
 }
-pub fn completed(app: &AppHandle, doc: Session, kind: Kind) {
-    let result = with(app, |lib| lib.insert(&doc, kind, now()));
+pub fn completed(app: &AppHandle, doc: Session, kind: Kind, source: &str) {
+    let result = with(app, |lib| lib.insert_from(&doc, kind, now(), source).map(|_| ()));
     let _ = app.emit_to("main", "history-changed", ());
     if let Err(e) = result {
         let _ = app.emit_to(
@@ -718,6 +724,7 @@ mod tests {
             bytes: mb * MB,
             kind: Kind::Save,
             favorite,
+            source: String::new(),
         }
     }
     #[test]
@@ -852,5 +859,21 @@ mod tests {
         assert!(!policy.excludes("com.example.other"));
         policy.exclude.push("\n".into());
         assert!(!policy.valid());
+    }
+
+    #[test]
+    fn source_app_roundtrips_and_old_records_stay_blank() {
+        let old = r#"{"id":1,"created":1000,"width":20,"height":10,"bytes":42,"favorite":false,"title":"fixture","kind":"copy"}"#;
+        let item: Entry = serde_json::from_str(old).unwrap();
+        assert!(item.source.is_empty());
+        let tmp = Temp::new();
+        let mut lib = Library::open(tmp.0.clone()).unwrap();
+        lib.insert_from(&safe_doc(), Kind::Copy, now(), "ChatApp")
+            .unwrap();
+        let id = lib.catalog.items[0].id;
+        assert_eq!(lib.catalog.items[0].source, "ChatApp");
+        drop(lib);
+        let lib = Library::open(tmp.0.clone()).unwrap();
+        assert_eq!(lib.catalog.get(id).unwrap().source, "ChatApp");
     }
 }

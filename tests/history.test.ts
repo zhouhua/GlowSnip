@@ -41,3 +41,14 @@ it('matches recognized image text without requiring a title', () => {
   expect(groups([indexed, b], false, '纪要', '', '截图').get(dayKey(a.created))).toEqual([indexed])
   expect(groups([indexed, b], false, '第三稿', 'save', '截图').size).toBe(0)
 })
+it('filters by the recorded source app and still searches that name', () => {
+  const fromChat = { ...a, source: 'ChatApp' }
+  const fromMail = { ...b, source: 'MailApp' }
+  expect(groups([fromChat, fromMail], false, '', '', '截图', '', 'ChatApp').get(dayKey(a.created))).toEqual([
+    fromChat,
+  ])
+  expect(groups([fromChat, fromMail], false, 'mailapp', '', '截图').get(dayKey(b.created))).toEqual([
+    fromMail,
+  ])
+  expect(groups([fromChat, fromMail], false, '', '', '截图', '', 'Other').size).toBe(0)
+})

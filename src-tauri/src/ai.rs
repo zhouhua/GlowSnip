@@ -18,8 +18,74 @@ const MAX_SESSIONS: usize = 200;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Prefs {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub active: String,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
     pub url: String,
     pub model: String,
+}
+
+pub fn normalize(mut prefs: Prefs) -> Prefs {
+    if prefs.profiles.is_empty() && (!prefs.url.trim().is_empty() || !prefs.model.trim().is_empty())
+    {
+        prefs.profiles.push(Profile {
+            id: "default".into(),
+            name: "默认".into(),
+            url: prefs.url.clone(),
+            model: prefs.model.clone(),
+        });
+        prefs.active = "default".into();
+    }
+    prefs.profiles.retain(|profile| {
+        !profile.id.trim().is_empty()
+            && profile.id.len() <= 40
+            && profile.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && profile.name.chars().count() <= 40
+            && !profile.name.chars().any(char::is_control)
+    });
+    if prefs.profiles.len() > 8 {
+        prefs.profiles.truncate(8);
+    }
+    if prefs.profiles.is_empty() {
+        prefs.active.clear();
+        prefs.url.clear();
+        prefs.model.clear();
+        return prefs;
+    }
+    if !prefs.profiles.iter().any(|profile| profile.id == prefs.active) {
+        prefs.active = prefs.profiles[0].id.clone();
+    }
+    if let Some(profile) = prefs.profiles.iter().find(|profile| profile.id == prefs.active) {
+        prefs.url = profile.url.clone();
+        prefs.model = profile.model.clone();
+    }
+    prefs
+}
+
+pub fn profile_id(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err("ai");
+    }
+    Ok(format!(
+        "p{:x}",
+        name.bytes()
+            .fold(0xcbf29ce484222325u64, |hash, byte| hash
+                .wrapping_mul(0x100000001b3)
+                .wrapping_add(u64::from(byte)))
+            ^ (name.len() as u64)
+    ))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -469,6 +535,38 @@ mod tests {
             reply_from_json(r#"{"choices":[{"message":{"content":"完整回复"}}]}"#).unwrap(),
             "完整回复"
         );
+    }
+
+    #[test]
+    fn old_prefs_become_one_profile_and_active_wins() {
+        let old: Prefs = serde_json::from_str(r#"{"url":"https://api.example/v1","model":"demo"}"#).unwrap();
+        let prefs = normalize(old);
+        assert_eq!(prefs.profiles.len(), 1);
+        assert_eq!(prefs.active, "default");
+        assert_eq!(prefs.url, "https://api.example/v1");
+        let switched = normalize(Prefs {
+            url: String::new(),
+            model: String::new(),
+            active: "other".into(),
+            profiles: vec![
+                Profile {
+                    id: "default".into(),
+                    name: "默认".into(),
+                    url: "https://api.example/v1".into(),
+                    model: "demo".into(),
+                },
+                Profile {
+                    id: "other".into(),
+                    name: "本机".into(),
+                    url: "http://127.0.0.1:11434/v1".into(),
+                    model: "local".into(),
+                },
+            ],
+        });
+        assert_eq!(switched.url, "http://127.0.0.1:11434/v1");
+        assert_eq!(switched.model, "local");
+        assert!(profile_id("本机").unwrap().starts_with('p'));
+        assert_eq!(profile_id(""), Err("ai"));
     }
 
     #[test]

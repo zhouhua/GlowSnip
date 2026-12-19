@@ -90,6 +90,7 @@ export function Library(props: Props) {
   const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
+  const [source, setSource] = useState('')
   const [list, setList] = useState(localStorage.libraryView === 'list')
   const [tag, setTag] = useState('')
   const [batch, setBatch] = useState<number[] | null>(null)
@@ -113,8 +114,11 @@ export function Library(props: Props) {
   const allTags = [...new Set(items.flatMap((i) => i.tags ?? []))].sort((a, b) =>
     a.localeCompare(b),
   )
+  const allSources = [...new Set(items.map((i) => i.source ?? '').filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b),
+  )
   const browsing = page === 'history' || page === 'favorites'
-  const sections = groups(items, page === 'favorites', query, kind, defaultName, tag)
+  const sections = groups(items, page === 'favorites', query, kind, defaultName, tag, source)
   const visible = Array.from(sections.values()).flat()
   const checked = new Set(batch)
   const choices = visible.filter((item) => checked.has(item.id))
@@ -416,7 +420,8 @@ export function Library(props: Props) {
       <div>
         <strong>{titleOf(item)}</strong>
         <small>
-          {sourceNames[item.kind]} · {item.width} × {item.height} ·{' '}
+          {sourceNames[item.kind]}
+          {item.source ? ' · ' + item.source : ''} · {item.width} × {item.height} ·{' '}
           {clock(item.created).slice(0, 5)}
         </small>
       </div>
@@ -572,6 +577,21 @@ export function Library(props: Props) {
                 {Object.entries(sourceNames).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={source}
+                onChange={(e) => {
+                  setSource(e.target.value)
+                  setBatch(null)
+                }}
+                aria-label={t('筛选来源', 'Filter sources')}
+              >
+                <option value="">{t('全部来源', 'All sources')}</option>
+                {allSources.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
                   </option>
                 ))}
               </select>
@@ -823,12 +843,12 @@ export function Library(props: Props) {
         ) : !visible.length ? (
           <div className="library-empty">
             <div className="empty-art">
-              {page === 'favorites' ? <Star /> : query || kind || tag ? <Search /> : <Images />}
+              {page === 'favorites' ? <Star /> : query || kind || tag || source ? <Search /> : <Images />}
             </div>
             <h2>
               {!loaded && native.available
                 ? t('读取中…', 'Loading…')
-                : query || kind || tag
+                : query || kind || tag || source
                   ? t('没有匹配的截图', 'No matches')
                   : page === 'favorites'
                     ? t('还没有收藏', 'No favorites yet')
@@ -837,7 +857,7 @@ export function Library(props: Props) {
                       : t('历史记录已暂停', 'History paused')}
             </h2>
             <p>
-              {query || kind || tag
+              {query || kind || tag || source
                 ? t('试试其他关键词或清除筛选。', 'Try another keyword or clear filters.')
                 : page === 'favorites'
                   ? t('点击截图旁的星标，即可在这里找到它。', 'Star a capture to find it here.')
@@ -848,11 +868,12 @@ export function Library(props: Props) {
                       )
                     : t('在偏好设置中重新开启自动记录。', 'Resume recording in Preferences.')}
             </p>
-            {query || kind || tag ? (
+            {query || kind || tag || source ? (
               <button
                 onClick={() => {
                   setTag('')
                   setKind('')
+                  setSource('')
                   setQuery('')
                 }}
               >
@@ -874,7 +895,7 @@ export function Library(props: Props) {
           </div>
         ) : (
           <div className={list ? 'library-list' : 'library-grid'}>
-            <div className="entry-scroll" key={page + kind + query}>
+            <div className="entry-scroll" key={page + kind + source + query}>
               {Array.from(sections, ([date, rows]) => (
                 <section key={date}>
                   <h2>

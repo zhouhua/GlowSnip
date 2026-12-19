@@ -266,6 +266,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [aiOpen, setAiOpen] = useState(false)
   const [aiUrl, setAiUrl] = useState('')
   const [aiModel, setAiModel] = useState('')
+  const [aiProfiles, setAiProfiles] = useState<
+    { id: string; name: string; url: string; model: string; has_key: boolean }[]
+  >([])
+  const [aiActive, setAiActive] = useState('')
   const [aiKey, setAiKey] = useState('')
   const [aiKeySet, setAiKeySet] = useState(false)
   const [aiPrompt, setAiPrompt] = useState('')
@@ -440,6 +444,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           glow: false,
           multi: false,
           windows: [],
+          contents: [],
           source: 'pin',
         })
         setGlow(false)
@@ -776,6 +781,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setAiUrl(config.url)
       setAiModel(config.model)
       setAiKeySet(config.has_key)
+      setAiProfiles(config.profiles ?? [])
+      setAiActive(config.active ?? '')
       setAiKey('')
     } catch (e) {
       if (String(e) !== 'denied') setError(errorText(e))
@@ -805,6 +812,43 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       return new URL(url).host
     } catch {
       return url
+    }
+  }
+  async function applyAiConfig() {
+    const config = await native.aiConfig()
+    setAiUrl(config.url)
+    setAiModel(config.model)
+    setAiKeySet(config.has_key)
+    setAiProfiles(config.profiles ?? [])
+    setAiActive(config.active ?? '')
+    setAiKey('')
+  }
+  async function selectAi(id: string) {
+    if (!id) return
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      await native.aiSelect(id)
+      await applyAiConfig()
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function addAi() {
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      await native.aiAdd(t('配置', 'Profile') + ' ' + ((aiProfiles.length || 0) + 1))
+      await applyAiConfig()
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function removeAi() {
+    if (!aiActive) return
+    try {
+      await native.aiRemove(aiActive)
+      await applyAiConfig()
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
     }
   }
   async function askAi(prompt: string, regenerate = false) {
@@ -998,7 +1042,22 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     }
   }
   function candidates(p: Point) {
-    return [...meta!.windows.filter((r) => contains(r, p)), full(meta!)]
+    const seen = new Set<string>()
+    const add = (list: Region[], r: Region) => {
+      const key = [r.x, r.y, r.w, r.h].join(',')
+      if (!seen.has(key)) {
+        seen.add(key)
+        list.push(r)
+      }
+    }
+    const found: Region[] = []
+    for (const r of [...(meta!.contents ?? [])]
+      .filter((item) => contains(item, p))
+      .sort((a, b) => a.w * a.h - b.w * b.h))
+      add(found, r)
+    for (const r of meta!.windows.filter((item) => contains(item, p))) add(found, r)
+    add(found, full(meta!))
+    return found
   }
 
   function pixel(x: number, y: number): Point {
@@ -1730,7 +1789,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               : meta.multi
                 ? t('移到任一屏 · 单击选窗或拖动框选', 'Click a window or drag on any display')
                 : meta.source === 'screen'
-                  ? t('单击选窗 · 拖动框选', 'Click a window · Drag to select')
+                  ? t(
+                      '单击选内容 · 滚轮切换 · 拖动框选',
+                      'Click content · Wheel to switch · Drag to select',
+                    )
                   : t('练习模式 · 拖动框选', 'Practice · Drag to select')}
           </span>
           <span>
@@ -2299,6 +2361,11 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           temporary={aiTemp}
           confirm={aiConfirm}
           host={hostOf(aiUrl)}
+          profiles={aiProfiles}
+          active={aiActive}
+          select={(id) => void selectAi(id)}
+          add={() => void addAi()}
+          remove={() => void removeAi()}
           setUrl={setAiUrl}
           setModel={setAiModel}
           setApiKey={setAiKey}

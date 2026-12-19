@@ -6,6 +6,7 @@ mod barcode;
 mod color;
 mod history;
 mod http;
+mod layout;
 mod movie;
 mod ocr;
 mod output;
@@ -42,6 +43,7 @@ struct Meta {
     width: u32,
     height: u32,
     windows: Vec<Region>,
+    contents: Vec<Region>,
     glow: bool,
     multi: bool,
     source: Source,
@@ -135,6 +137,7 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
         .map(|cap| {
             let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
             let (width, height) = cap.image.dimensions();
+            let contents = layout::regions(&cap.image);
             let meta = Meta {
                 id,
                 width,
@@ -147,6 +150,7 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
                     .into_iter()
                     .filter(|r| r.inside(width, height))
                     .collect(),
+                contents,
             };
             Active {
                 data: Session::new(id, cap.image),
@@ -544,7 +548,7 @@ fn remember_history(app: &AppHandle, doc: Session, kind: history::Kind) {
     if history::excluded(app, &source) {
         return;
     }
-    history::completed(app, doc, kind);
+    history::completed(app, doc, kind, &source);
 }
 fn autostart_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
     app.path().app_data_dir().map_err(|_| "storage")
@@ -842,10 +846,20 @@ async fn translate_output(
 }
 
 #[derive(serde::Serialize)]
+struct AiProfileView {
+    id: String,
+    name: String,
+    url: String,
+    model: String,
+    has_key: bool,
+}
+#[derive(serde::Serialize)]
 struct AiConfig {
     url: String,
     model: String,
     has_key: bool,
+    active: String,
+    profiles: Vec<AiProfileView>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -877,16 +891,53 @@ fn load_ai_prefs(app: &tauri::AppHandle) -> ai::Prefs {
     let Ok(text) = std::fs::read_to_string(dir.join("ai.json")) else {
         return ai::Prefs::default();
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    ai::normalize(serde_json::from_str(&text).unwrap_or_default())
+}
+
+fn load_ai_keys(app: &tauri::AppHandle) -> Result<std::collections::BTreeMap<String, String>> {
+    let dir = ai_dir(app)?;
+    let mut keys = std::collections::BTreeMap::new();
+    let mapped = dir.join("ai-keys");
+    if let Ok(bytes) = std::fs::read(&mapped) {
+        let plain = vault::protect(&bytes, false)?;
+        keys = serde_json::from_slice(&plain).map_err(|_| "storage")?;
+    }
+    if let Ok(bytes) = std::fs::read(dir.join("ai-key")) {
+        let plain = vault::protect(&bytes, false)?;
+        let key = String::from_utf8(plain).map_err(|_| "storage")?;
+        keys.entry("default".into()).or_insert(key);
+    }
+    Ok(keys)
+}
+
+fn save_ai_keys(
+    app: &tauri::AppHandle,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    let dir = ai_dir(app)?;
+    let sealed = vault::protect(&serde_json::to_vec(keys).map_err(|_| "storage")?, true)?;
+    std::fs::write(dir.join("ai-keys"), sealed).map_err(|_| "storage")?;
+    let _ = std::fs::remove_file(dir.join("ai-key"));
+    Ok(())
 }
 
 fn load_ai_key(app: &tauri::AppHandle) -> Result<String> {
-    let path = ai_dir(app)?.join("ai-key");
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Ok(String::new());
-    };
-    let plain = vault::protect(&bytes, false)?;
-    String::from_utf8(plain).map_err(|_| "storage")
+    let prefs = load_ai_prefs(app);
+    let keys = load_ai_keys(app)?;
+    Ok(keys
+        .get(&prefs.active)
+        .cloned()
+        .or_else(|| keys.get("default").cloned())
+        .unwrap_or_default())
+}
+
+fn write_ai_prefs(app: &tauri::AppHandle, prefs: &ai::Prefs) -> Result<()> {
+    let dir = ai_dir(app)?;
+    std::fs::write(
+        dir.join("ai.json"),
+        serde_json::to_vec(&ai::normalize(prefs.clone())).map_err(|_| "storage")?,
+    )
+    .map_err(|_| "storage")
 }
 
 #[tauri::command]
@@ -895,12 +946,26 @@ fn ai_config(app: tauri::AppHandle) -> Result<AiConfig> {
         return Err("denied");
     }
     let prefs = load_ai_prefs(&app);
+    let keys = load_ai_keys(&app).unwrap_or_default();
     Ok(AiConfig {
-        has_key: ai_dir(&app)
-            .map(|dir| dir.join("ai-key").is_file())
-            .unwrap_or(false),
+        has_key: keys
+            .get(&prefs.active)
+            .or_else(|| keys.get("default"))
+            .is_some_and(|key| !key.is_empty()),
         url: prefs.url,
         model: prefs.model,
+        active: prefs.active,
+        profiles: prefs
+            .profiles
+            .into_iter()
+            .map(|profile| AiProfileView {
+                has_key: keys.get(&profile.id).is_some_and(|key| !key.is_empty()),
+                id: profile.id,
+                name: profile.name,
+                url: profile.url,
+                model: profile.model,
+            })
+            .collect(),
     })
 }
 
@@ -918,28 +983,99 @@ fn ai_save(app: tauri::AppHandle, url: String, model: String, key: Option<String
     if !model.trim().is_empty() {
         ai::model_name(&model)?;
     }
-    let dir = ai_dir(&app)?;
-    std::fs::write(
-        dir.join("ai.json"),
-        serde_json::to_vec(&ai::Prefs {
-            url,
+    let mut prefs = load_ai_prefs(&app);
+    if prefs.profiles.is_empty() {
+        prefs.profiles.push(ai::Profile {
+            id: "default".into(),
+            name: "默认".into(),
+            url: url.clone(),
             model: model.trim().to_string(),
-        })
-        .map_err(|_| "storage")?,
-    )
-    .map_err(|_| "storage")?;
+        });
+        prefs.active = "default".into();
+    }
+    if let Some(profile) = prefs
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == prefs.active)
+    {
+        profile.url = url.clone();
+        profile.model = model.trim().to_string();
+    }
+    prefs.url = url;
+    prefs.model = model.trim().to_string();
+    write_ai_prefs(&app, &prefs)?;
     if let Some(key) = key {
-        let path = dir.join("ai-key");
-        if key.is_empty() {
-            let _ = std::fs::remove_file(path);
-        } else if key.chars().count() <= 500 {
-            let sealed = vault::protect(key.as_bytes(), true)?;
-            std::fs::write(path, sealed).map_err(|_| "storage")?;
-        } else {
+        if key.chars().count() > 500 {
             return Err("ai");
         }
+        let mut keys = load_ai_keys(&app)?;
+        if key.is_empty() {
+            keys.remove(&prefs.active);
+        } else {
+            keys.insert(prefs.active.clone(), key);
+        }
+        save_ai_keys(&app, &keys)?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn ai_select(app: tauri::AppHandle, id: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut prefs = load_ai_prefs(&app);
+    if !prefs.profiles.iter().any(|profile| profile.id == id) {
+        return Err("ai");
+    }
+    prefs.active = id;
+    write_ai_prefs(&app, &prefs)
+}
+
+#[tauri::command]
+fn ai_add(app: tauri::AppHandle, name: String) -> Result<String> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut prefs = load_ai_prefs(&app);
+    if prefs.profiles.len() >= 8 {
+        return Err("ai");
+    }
+    let mut id = ai::profile_id(&name)?;
+    let mut n = 2u32;
+    while prefs.profiles.iter().any(|profile| profile.id == id) {
+        id = format!("{}{n}", ai::profile_id(&name)?);
+        n += 1;
+    }
+    prefs.profiles.push(ai::Profile {
+        id: id.clone(),
+        name: name.trim().to_string(),
+        url: String::new(),
+        model: String::new(),
+    });
+    prefs.active = id.clone();
+    write_ai_prefs(&app, &prefs)?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn ai_remove(app: tauri::AppHandle, id: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut prefs = load_ai_prefs(&app);
+    prefs.profiles.retain(|profile| profile.id != id);
+    if prefs.active == id {
+        prefs.active = prefs
+            .profiles
+            .first()
+            .map(|profile| profile.id.clone())
+            .unwrap_or_default();
+    }
+    write_ai_prefs(&app, &prefs)?;
+    let mut keys = load_ai_keys(&app)?;
+    keys.remove(&id);
+    save_ai_keys(&app, &keys)
 }
 
 #[tauri::command]
@@ -2251,6 +2387,9 @@ fn main() {
             translate_output,
             ai_config,
             ai_save,
+            ai_select,
+            ai_add,
+            ai_remove,
             ai_stop,
             ai_ask,
             ai_test,
@@ -2482,6 +2621,7 @@ mod tests {
                 glow: true,
                 multi: false,
                 windows: vec![],
+                contents: vec![],
                 source: Source::Screen,
             },
             #[cfg(target_os = "macos")]

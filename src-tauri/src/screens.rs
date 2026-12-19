@@ -151,6 +151,7 @@ mod tests {
                     width,
                     height: 80,
                     windows: vec![],
+                    contents: vec![],
                     multi: true,
                     glow: true,
                     source: Source::Screen,

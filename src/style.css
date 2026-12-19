@@ -316,6 +316,7 @@ dialog::backdrop {
   font-size: 12px;
 }
 .ai-sheet input,
+.ai-sheet select,
 .ai-panel input,
 .ai-panel textarea {
   height: 32px;

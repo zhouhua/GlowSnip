@@ -21,6 +21,7 @@ export type Meta = {
   glow: boolean
   multi: boolean
   windows: Region[]
+  contents?: Region[]
   source: Source
 }
 export type Tool =
@@ -113,6 +114,7 @@ export type HistoryEntry = {
   kind: 'copy' | 'save' | 'edit' | 'import'
   tags?: string[]
   ocr?: string
+  source?: string
 }
 export type Policy = { enabled: boolean; days: number; mb: number; exclude?: string[] }
 export type Catalog = { colors?: [number, boolean][]; policy: Policy; items: HistoryEntry[] }
@@ -241,9 +243,19 @@ export const native = {
     text: string,
     pin: boolean,
   ) => invoke<void>('translate_output', { source, id, revision, text, pin }),
-  aiConfig: () => invoke<{ url: string; model: string; has_key: boolean }>('ai_config'),
+  aiConfig: () =>
+    invoke<{
+      url: string
+      model: string
+      has_key: boolean
+      active: string
+      profiles: { id: string; name: string; url: string; model: string; has_key: boolean }[]
+    }>('ai_config'),
   aiSave: (url: string, model: string, key: string | null) =>
     invoke<void>('ai_save', { url, model, key }),
+  aiSelect: (id: string) => invoke<void>('ai_select', { id }),
+  aiAdd: (name: string) => invoke<string>('ai_add', { name }),
+  aiRemove: (id: string) => invoke<void>('ai_remove', { id }),
   aiStop: () => invoke<void>('ai_stop'),
   aiAsk: (
     source: 'capture' | 'draft' | 'pin' | 'session',

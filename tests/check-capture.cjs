@@ -23,7 +23,7 @@ const { chromium } = require('playwright')
           if (['pick', 'cancel', 'begin'].includes(cmd))
             window.calls.push({ cmd, ...args, modal: !!document.querySelector('dialog[open]') })
           if (cmd === 'metadata')
-            return { id: 1, width: 2192, height: 1472, windows: [], source: 'screen', multi: true }
+            return { id: 1, width: 2192, height: 1472, windows: [], contents: [], source: 'screen', multi: true }
           if (cmd === 'pixels') return new Uint8Array(2192 * 1472 * 4).fill(255).buffer
           if (cmd === 'permission_status') return 'granted'
           if (cmd === 'history') return { policy: { enabled: true, days: 7, mb: 500 }, items: [] }

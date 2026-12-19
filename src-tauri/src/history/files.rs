@@ -245,6 +245,7 @@ mod tests {
             tags: vec![],
             ocr: String::new(),
             ocr_ready: true,
+            source: String::new(),
         }
     }
     #[test]
@@ -254,6 +255,7 @@ mod tests {
         assert!(item.tags.is_empty());
         assert!(item.ocr.is_empty());
         assert!(!item.ocr_ready);
+        assert!(item.source.is_empty());
         let mut catalog = Catalog {
             items: vec![item, row(2), row(3)],
             ..Default::default()

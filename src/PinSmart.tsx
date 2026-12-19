@@ -32,6 +32,10 @@ export function PinSmart({ id, revision, mode, close }: Props) {
   const [bilingual, setBilingual] = useState(false)
   const [aiUrl, setAiUrl] = useState('')
   const [aiModel, setAiModel] = useState('')
+  const [aiProfiles, setAiProfiles] = useState<
+    { id: string; name: string; url: string; model: string; has_key: boolean }[]
+  >([])
+  const [aiActive, setAiActive] = useState('')
   const [aiKey, setAiKey] = useState('')
   const [aiKeySet, setAiKeySet] = useState(false)
   const [aiPrompt, setAiPrompt] = useState('')
@@ -98,6 +102,8 @@ export function PinSmart({ id, revision, mode, close }: Props) {
         setAiUrl(config.url)
         setAiModel(config.model)
         setAiKeySet(config.has_key)
+        setAiProfiles(config.profiles ?? [])
+        setAiActive(config.active ?? '')
       })
       .catch((e) => {
         if (String(e) !== 'denied') setError(errorText(e))
@@ -178,6 +184,43 @@ export function PinSmart({ id, revision, mode, close }: Props) {
       await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
       await native.aiTest()
       setNotice(t('服务已响应', 'The service responded'))
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function applyAiConfig() {
+    const config = await native.aiConfig()
+    setAiUrl(config.url)
+    setAiModel(config.model)
+    setAiKeySet(config.has_key)
+    setAiProfiles(config.profiles ?? [])
+    setAiActive(config.active ?? '')
+    setAiKey('')
+  }
+  async function selectAi(id: string) {
+    if (!id) return
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      await native.aiSelect(id)
+      await applyAiConfig()
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function addAi() {
+    try {
+      await native.aiSave(aiUrl, aiModel, aiKey ? aiKey : null)
+      await native.aiAdd(t('配置', 'Profile') + ' ' + ((aiProfiles.length || 0) + 1))
+      await applyAiConfig()
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function removeAi() {
+    if (!aiActive) return
+    try {
+      await native.aiRemove(aiActive)
+      await applyAiConfig()
     } catch (e) {
       if (String(e) !== 'denied') setError(errorText(e))
     }
@@ -298,6 +341,11 @@ export function PinSmart({ id, revision, mode, close }: Props) {
           temporary={aiTemp}
           confirm={aiConfirm}
           host={hostOf(aiUrl)}
+          profiles={aiProfiles}
+          active={aiActive}
+          select={(id) => void selectAi(id)}
+          add={() => void addAi()}
+          remove={() => void removeAi()}
           setUrl={setAiUrl}
           setModel={setAiModel}
           setApiKey={setAiKey}

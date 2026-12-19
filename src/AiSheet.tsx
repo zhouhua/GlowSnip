@@ -3,6 +3,14 @@ import { blocks } from './aiMarkdown'
 
 export type AiTurn = { role: 'user' | 'assistant'; text: string }
 
+export type AiProfile = {
+  id: string
+  name: string
+  url: string
+  model: string
+  has_key: boolean
+}
+
 type Props = {
   url: string
   model: string
@@ -15,6 +23,8 @@ type Props = {
   temporary: boolean
   confirm: boolean
   host: string
+  profiles: AiProfile[]
+  active: string
   setUrl: (url: string) => void
   setModel: (model: string) => void
   setApiKey: (key: string) => void
@@ -27,7 +37,16 @@ type Props = {
   copy: (text: string) => void
   accept: () => void
   close: () => void
+  select: (id: string) => void
+  add: () => void
+  remove: () => void
 }
+
+const providers = [
+  ['custom', '自定义', 'Custom', ''],
+  ['local', '本机服务', 'Local service', 'http://127.0.0.1:11434/v1'],
+  ['compat', 'OpenAI 兼容', 'OpenAI compatible', 'https://api.openai.com/v1'],
+] as const
 
 const presets = [
   ['总结画面', 'Summarize'],
@@ -85,6 +104,48 @@ export function AiSheet(props: Props) {
           'Opening this panel sends nothing. Asking sends the processed selection image and your question.',
         )}
       </p>
+      <label>
+        {t('当前配置', 'Current profile')}
+        <select
+          value={props.active}
+          aria-label={t('当前配置', 'Current profile')}
+          onChange={(e) => props.select(e.target.value)}
+        >
+          {props.profiles.length === 0 && <option value="">{t('默认', 'Default')}</option>}
+          {props.profiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="ai-presets">
+        <button type="button" onClick={props.add}>
+          {t('新建配置', 'New profile')}
+        </button>
+        <button type="button" disabled={!props.active} onClick={props.remove}>
+          {t('删除配置', 'Delete profile')}
+        </button>
+      </div>
+      <label>
+        {t('服务商', 'Provider')}
+        <select
+          aria-label={t('服务商', 'Provider')}
+          value={
+            providers.find((item) => item[3] && item[3] === props.url)?.[0] ?? 'custom'
+          }
+          onChange={(e) => {
+            const next = providers.find((item) => item[0] === e.target.value)
+            if (next?.[3]) props.setUrl(next[3])
+          }}
+        >
+          {providers.map(([id, zh, en]) => (
+            <option key={id} value={id}>
+              {t(zh, en)}
+            </option>
+          ))}
+        </select>
+      </label>
       <label>
         {t('服务地址', 'Service URL')}
         <input
