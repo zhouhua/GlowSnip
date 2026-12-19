@@ -314,7 +314,7 @@ fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
     extern "C" fn stopped(ctx: *mut c_void) -> i32 {
         i32::from(unsafe { &*(ctx as *const AtomicBool) }.load(Ordering::SeqCst))
     }
-    let url = CString::new(url).map_err(|_| "updateUrl")?;
+    let url = CString::new(url).map_err(|_| "update")?;
     let headers = CString::new(headers).map_err(|_| "update")?;
     let mut raw = std::ptr::null_mut();
     let mut len = 0usize;
@@ -344,7 +344,7 @@ fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Networking::WinHttp::*;
     let secure = url.starts_with("https://");
-    let rest = url.split_once("://").ok_or("updateUrl")?.1;
+    let rest = url.split_once("://").ok_or("update")?.1;
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let hostport = &rest[..host_end];
     let path = match rest[host_end..].chars().next() {
@@ -353,14 +353,14 @@ fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
         None => "/".to_string(),
     };
     let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
-        let (host, tail) = inner.split_once(']').ok_or("updateUrl")?;
+        let (host, tail) = inner.split_once(']').ok_or("update")?;
         let port = tail
             .strip_prefix(':')
             .and_then(|value| value.parse().ok())
             .unwrap_or(if secure { 443 } else { 80 });
         (host.to_string(), port)
     } else if let Some((host, port)) = hostport.rsplit_once(':') {
-        (host.to_string(), port.parse().map_err(|_| "updateUrl")?)
+        (host.to_string(), port.parse().map_err(|_| "update")?)
     } else {
         (hostport.to_string(), if secure { 443 } else { 80 })
     };
@@ -411,7 +411,7 @@ fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
             WinHttpCloseHandle(session);
             return Err("update");
         }
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         let _ = WinHttpSetOption(
             request,
             WINHTTP_OPTION_REDIRECT_POLICY,

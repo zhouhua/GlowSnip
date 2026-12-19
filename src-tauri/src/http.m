@@ -14,6 +14,8 @@ typedef int (*gs_cancel_fn)(void *ctx);
 @property(nonatomic, assign) void *ctx;
 @property(nonatomic, assign) gs_chunk_fn chunk;
 @property(nonatomic, assign) gs_cancel_fn cancel;
+@property(nonatomic, assign) BOOL followRedirects;
+@property(nonatomic, assign) NSInteger hops;
 @property(nonatomic, strong) NSURLSessionDataTask *task;
 @end
 
@@ -26,8 +28,17 @@ typedef int (*gs_cancel_fn)(void *ctx);
     (void)session;
     (void)task;
     (void)response;
-    (void)request;
-    completionHandler(nil);
+    if (!self.followRedirects || self.hops >= 5) {
+        completionHandler(nil);
+        return;
+    }
+    NSString *scheme = request.URL.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"https"]) {
+        completionHandler(nil);
+        return;
+    }
+    self.hops += 1;
+    completionHandler(request);
 }
 - (void)URLSession:(NSURLSession *)session
           dataTask:(NSURLSessionDataTask *)dataTask
@@ -189,6 +200,7 @@ int gs_http_get(const char *url,
         delegate.ctx = ctx;
         delegate.chunk = NULL;
         delegate.cancel = cancel;
+        delegate.followRedirects = YES;
         NSURLSession *session = [NSURLSession sessionWithConfiguration:config
                                                              delegate:delegate
                                                         delegateQueue:nil];

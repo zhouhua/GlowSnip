@@ -82,6 +82,25 @@ impl Roll {
     pub fn push(&mut self, frame: &RgbaImage) -> Result<Push> {
         self.same(frame)?;
         if nearly_same(&self.last, frame) {
+            // A repeated period can look unchanged after a real scroll. That is not the bottom.
+            let axes = match self.axis {
+                Some(axis) => [axis, axis],
+                None => [Axis::Y, Axis::X],
+            };
+            let mut seen = None;
+            for axis in axes {
+                if seen == Some(axis) {
+                    continue;
+                }
+                seen = Some(axis);
+                if let Some(period) = period_of(frame, axis) {
+                    return Ok(Push::Unsure {
+                        axis,
+                        forward: true,
+                        guess: period,
+                    });
+                }
+            }
             return Ok(Push::Still);
         }
         let Some(hit) = self.align(frame) else {
@@ -323,9 +342,12 @@ fn align_axis(
     }
     let (best_pos, best_score) = hits.iter().copied().min_by(|p, q| p.1.total_cmp(&q.1))?;
     // A smooth image stays similar a few pixels away. Only a second basin counts as ambiguous.
-    let unique = !hits
+    let mut unique = !hits
         .iter()
         .any(|(pos, score)| (pos - best_pos).abs() >= 8 && *score <= best_score + 2.0);
+    if unique && !alignment_holds(&hits, best_pos, best_score, frame, axis, head, middle) {
+        unique = false;
+    }
     Some(Hit {
         axis,
         pos: best_pos,
@@ -336,6 +358,98 @@ fn align_axis(
         middle,
         content,
     })
+}
+
+fn content_step(frame: &RgbaImage, axis: Axis, head: u32, middle: u32) -> f64 {
+    if middle < 2 {
+        return 0.0;
+    }
+    let stride = (middle / 24).max(1);
+    let mut sum = 0.0;
+    let mut seen = 0u32;
+    let mut line = stride;
+    while line < middle {
+        sum += line_diff(frame, head + line - 1, frame, head + line, axis);
+        seen += 1;
+        line += stride;
+    }
+    if seen == 0 {
+        0.0
+    } else {
+        sum / f64::from(seen)
+    }
+}
+
+/// Rank alone is not a seam. The winner has to beat the frame's own texture,
+/// and a winner parked on the minimum-overlap edge still has to be a real lock.
+fn alignment_holds(
+    hits: &[(i32, f64)],
+    best_pos: i32,
+    best_score: f64,
+    frame: &RgbaImage,
+    axis: Axis,
+    head: u32,
+    middle: u32,
+) -> bool {
+    let step = content_step(frame, axis, head, middle);
+    let lo = hits.iter().map(|hit| hit.0).fold(best_pos, i32::min);
+    let hi = hits.iter().map(|hit| hit.0).fold(best_pos, i32::max);
+    let on_edge = best_pos == lo || best_pos == hi;
+    if best_score > 0.5 && best_score > step * 0.85 {
+        return false;
+    }
+    if on_edge && best_score > 0.12 && best_score > step * 0.45 {
+        return false;
+    }
+    true
+}
+
+fn period_of(frame: &RgbaImage, axis: Axis) -> Option<u32> {
+    let n = along(frame, axis);
+    if n < 48 {
+        return None;
+    }
+    let stride = (n / 32).max(1);
+    let mut neighbor = 0.0;
+    let mut seen_n = 0u32;
+    let mut line = 1u32;
+    while line < n {
+        neighbor += line_diff(frame, line - 1, frame, line, axis);
+        seen_n += 1;
+        line += stride;
+    }
+    if seen_n == 0 {
+        return None;
+    }
+    let neighbor = neighbor / f64::from(seen_n);
+    if neighbor <= 0.25 {
+        return None;
+    }
+    let mut lag = 8u32;
+    let max_lag = n / 3;
+    while lag <= max_lag {
+        let mut seen = 0u32;
+        let mut close = 0u32;
+        let mut sum = 0.0;
+        let mut i = 0u32;
+        while i + lag < n {
+            let diff = line_diff(frame, i, frame, i + lag, axis);
+            sum += diff;
+            seen += 1;
+            if diff <= 1.5 {
+                close += 1;
+            }
+            i += stride;
+        }
+        if seen >= 8 {
+            let mean = sum / f64::from(seen);
+            if close * 5 >= seen * 4 && neighbor > mean + 0.25 {
+                return Some(lag);
+            }
+        }
+        lag += 1;
+    }
+    None
 }
 
 fn insert(
@@ -574,5 +688,145 @@ mod tests {
         assert_eq!(roll.push(&scene(0)).unwrap(), Push::Still);
         assert_eq!(roll.image().dimensions(), (24, 60));
         assert!(roll.undo().is_err());
+    }
+
+    #[test]
+    fn shift_past_the_search_window_is_not_forced() {
+        // Body is 46 lines, so the search stops at overlap 16 (offset 30).
+        // A real move of 40 still has a unique best score at that edge.
+        let before = scene(0);
+        let mut roll = Roll::start(before.clone()).unwrap();
+        let push = roll.push(&scene(40)).unwrap();
+        assert!(
+            matches!(push, Push::Unsure { .. }),
+            "edge rank was applied: {push:?}"
+        );
+        assert_eq!(pixels(roll.image()), pixels(&before));
+        let mut upward = Roll::start(scene(40)).unwrap();
+        assert!(matches!(
+            upward.push(&scene(0)).unwrap(),
+            Push::Unsure { .. }
+        ));
+        assert_eq!(pixels(upward.image()), pixels(&scene(40)));
+    }
+
+    #[test]
+    fn one_line_past_the_search_edge_stays_unjoined() {
+        // Low-contrast rows differ by one red step, so a miss of one line scores about 1/3.
+        // The searched edge is height minus the minimum overlap, not a fixed offset.
+        let short = rows(0, 46, 16);
+        let mut roll = Roll::start(short.clone()).unwrap();
+        let push = roll.push(&rows(31, 46, 16)).unwrap();
+        assert!(matches!(push, Push::Unsure { .. }), "{push:?}");
+        assert_eq!(pixels(roll.image()), pixels(&short));
+
+        let mut upward = Roll::start(rows(31, 46, 16)).unwrap();
+        assert!(matches!(
+            upward.push(&rows(0, 46, 16)).unwrap(),
+            Push::Unsure { .. }
+        ));
+        assert_eq!(upward.image().height(), 46);
+
+        let tall = rows(0, 80, 16);
+        let mut other = Roll::start(tall.clone()).unwrap();
+        assert!(matches!(
+            other.push(&rows(65, 80, 16)).unwrap(),
+            Push::Unsure { .. }
+        ));
+        assert_eq!(pixels(other.image()), pixels(&tall));
+        assert_eq!(
+            other.push(&rows(64, 80, 16)).unwrap(),
+            Push::Grew {
+                added: 64,
+                axis: Axis::Y,
+                forward: true
+            }
+        );
+    }
+
+    #[test]
+    fn exact_match_on_the_overlap_limit_still_joins() {
+        let mut roll = Roll::start(rows(0, 46, 16)).unwrap();
+        assert_eq!(
+            roll.push(&rows(30, 46, 16)).unwrap(),
+            Push::Grew {
+                added: 30,
+                axis: Axis::Y,
+                forward: true
+            }
+        );
+        assert_eq!(pixels(roll.image()), pixels(&rows(0, 76, 16)));
+    }
+
+    #[test]
+    fn soft_gradient_inside_the_window_still_joins() {
+        let mut roll = Roll::start(rows(0, 46, 16)).unwrap();
+        assert_eq!(
+            roll.push(&rows(18, 46, 16)).unwrap(),
+            Push::Grew {
+                added: 18,
+                axis: Axis::Y,
+                forward: true
+            }
+        );
+        assert_eq!(pixels(roll.image()), pixels(&rows(0, 64, 16)));
+    }
+
+    #[test]
+    fn flat_frames_are_not_a_unique_seam() {
+        let flat = |value| RgbaImage::from_pixel(20, 48, image::Rgba([value, value, value, 255]));
+        let before = flat(12);
+        let mut roll = Roll::start(before.clone()).unwrap();
+        assert!(matches!(roll.push(&flat(90)).unwrap(), Push::Unsure { .. }));
+        assert_eq!(pixels(roll.image()), pixels(&before));
+    }
+
+    #[test]
+    fn repeated_texture_does_not_pick_a_period() {
+        let phase = |start: u32, height: u32| {
+            RgbaImage::from_fn(12, height, |x, y| rgba((start + y) % 16 * 12, 8, 2, x))
+        };
+        let before = phase(0, 80);
+        let mut roll = Roll::start(before.clone()).unwrap();
+        assert!(matches!(
+            roll.push(&phase(4, 80)).unwrap(),
+            Push::Unsure { .. }
+        ));
+        assert_eq!(pixels(roll.image()), pixels(&before));
+    }
+
+    #[test]
+    fn identical_period_is_not_the_end_of_the_page() {
+        let phase =
+            |height: u32| RgbaImage::from_fn(12, height, |x, y| rgba((y % 16) * 12, 8, 2, x));
+        let frame = phase(64);
+        let mut roll = Roll::start(frame.clone()).unwrap();
+        assert_eq!(
+            roll.push(&frame).unwrap(),
+            Push::Unsure {
+                axis: Axis::Y,
+                forward: true,
+                guess: 16
+            }
+        );
+        assert_eq!(pixels(roll.image()), pixels(&frame));
+        assert!(roll.undo().is_err());
+    }
+
+    #[test]
+    fn content_already_inside_the_strip_does_not_grow() {
+        let mut roll = Roll::start(scene(0)).unwrap();
+        roll.push(&scene(20)).unwrap();
+        let covered = pixels(roll.image());
+        assert_eq!(roll.push(&scene(10)).unwrap(), Push::Still);
+        assert_eq!(pixels(roll.image()), covered);
+        assert_eq!(
+            roll.push(&scene(40)).unwrap(),
+            Push::Grew {
+                added: 20,
+                axis: Axis::Y,
+                forward: true
+            }
+        );
     }
 }

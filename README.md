@@ -2,11 +2,16 @@
 
 macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScript 和 Skia。[仓库约束](AGENTS.md) · [截图设计](https://www.figma.com/design/EYCq7FxeU8dRb4sD6en6zP/GlowSnip-Product-Design?node-id=1-6)
 
+## 0.24.0 本地试用
+
+- 更新检查改为读取官方 GitHub Release 的 `latest.json`，不再要求填写更新地址。发现新版本后只打开发布页；若当前是 Homebrew 或 Scoop 安装，会同时给出对应的升级命令。不会自行安装。自动化测试不会访问更新地址。
+- 长截图在重复纹理上看起来没有移动时，不再直接当成已经到底。接缝分数不够、或最佳位置落在搜索边界时，会停下来让你确认，避免接错。
+- 推送到 GitHub 后，CI 会检查前端、macOS 测试和 Windows 编译。打 `v*` 标签后会发布 Mac 与 Windows 安装包。Homebrew 与 Scoop 使用同一批 Release 产物，说明见 [packaging/README.md](packaging/README.md)。
+
 ## 0.23.0 本地试用
 
 - Windows 截图、滚动拼接和录制优先用 Graphics Capture 抓取当前屏，失败时回退到原来的 GDI。真机画面仍待后续实测。
 - 选区贴着屏幕边缘、外侧流光没有空间时，会在选区内侧画出细线和角标。裁切范围不变。
-- 偏好设置可以填写 GitHub 仓库或 https 更新地址，检查新版本。发现新版本后只打开发布页，不会自行安装。自动化测试不会访问更新地址。
 - 可以打开本机 MCP 接口，默认关闭。只监听 127.0.0.1，需要令牌。客户端只能读取应用信息和已经合并遮挡的历史，不能截屏、读剪贴板或取出遮挡前的画面。
 
 ## 0.22.0 本地试用
@@ -218,6 +223,12 @@ macOS 和 Windows 桌面截图工具，使用 Tauri 2、Rust、React、TypeScrip
 「恢复最近关闭的贴图」按关闭时间逐张恢复。最多保留 20 张，最长 7 天，启动和恢复前清理，运行时每分钟检查。关闭最近记录会清空已关闭的贴图。关闭启动恢复会移除打开中贴图的磁盘副本，当前窗口保留。两个开关相互独立，均关闭时只保留内存中的贴图。清理不影响另存的文件。
 
 数据位于系统应用本地数据目录的 `pins-v1`。仅将已裁切、已合并遮挡的 PNG 和普通标注写入加密文件。窗口几何、显示选项及关闭时间是单独的 JSON，不含图片和标注正文。macOS 使用 CryptoKit 的 AES-GCM 和登录钥匙串，Windows 使用当前用户的 DPAPI。测试使用隔离临时目录，macOS 测试使用进程内随机密钥，不接触用户钥匙串。
+
+## 安装与更新
+
+正式发布以 [GitHub Releases](https://github.com/zhouhua/GlowSnip/releases) 为准。应用只检查 `https://github.com/zhouhua/GlowSnip/releases/latest/download/latest.json`，发现新版本后打开发布页，不会自行安装。
+
+Mac 也可以用独立 Homebrew tap，Windows 也可以用 Scoop。这两处都读取同一批 Release 文件，当前 Mac 包尚未公证，因此还不能进入 Homebrew 官方库。命令和后续仓库见 [packaging/README.md](packaging/README.md)。
 
 ## 构建与检查
 

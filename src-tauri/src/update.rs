@@ -1,4 +1,4 @@
-//! Check GitHub Releases or a CDN JSON feed. Never install a package silently.
+//! Check the official release channel. Never install a package silently.
 use crate::session::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,11 +10,11 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const DAY: u64 = 86_400;
+const CHANNEL: &str = "https://github.com/zhouhua/GlowSnip/releases/latest/download/latest.json";
+const RELEASES: &str = "https://github.com/zhouhua/GlowSnip/releases/latest";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default)]
-    feed: String,
     #[serde(default = "enabled")]
     auto: bool,
     #[serde(default)]
@@ -30,7 +30,6 @@ fn enabled() -> bool {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            feed: String::new(),
             auto: true,
             skip: String::new(),
             checked: 0,
@@ -40,7 +39,6 @@ impl Default for Config {
 
 #[derive(Clone, Serialize)]
 pub struct Status {
-    feed: String,
     auto: bool,
     skip: String,
     current: String,
@@ -48,6 +46,8 @@ pub struct Status {
     url: String,
     notes: String,
     newer: bool,
+    install: String,
+    command: String,
 }
 
 #[derive(Clone)]
@@ -96,83 +96,17 @@ pub fn current() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-pub fn feed_url(feed: &str) -> Result<String> {
-    let feed = feed.trim();
-    if feed.is_empty() {
-        return Err("updateUrl");
-    }
-    if feed.len() > 500 || feed.contains('@') || feed.chars().any(char::is_whitespace) {
-        return Err("updateUrl");
-    }
-    if let Some(repo) = github_repo(feed) {
-        return Ok(format!(
-            "https://api.github.com/repos/{repo}/releases/latest"
-        ));
-    }
-    crate::translate::endpoint(feed).map_err(|_| "updateUrl")?;
-    Ok(feed.to_string())
-}
-
-fn github_repo(feed: &str) -> Option<String> {
-    let raw = feed
-        .strip_prefix("https://github.com/")
-        .or_else(|| feed.strip_prefix("github.com/"))
-        .unwrap_or(feed);
-    let raw = raw.trim_end_matches('/');
-    let raw = raw.strip_suffix("/releases").unwrap_or(raw);
-    let raw = raw.strip_suffix("/releases/latest").unwrap_or(raw);
-    let mut parts = raw.split('/');
-    let owner = parts.next()?;
-    let repo = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let ok = |part: &str| {
-        !part.is_empty()
-            && part.len() <= 100
-            && part
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    };
-    let github = !feed.contains("://") || feed.starts_with("https://github.com/");
-    if github && ok(owner) && ok(repo) {
-        Some(format!("{owner}/{repo}"))
-    } else {
-        None
-    }
-}
-
-pub(crate) fn parse_release(body: &str) -> Result<Found> {
+pub fn parse_release(body: &str) -> Result<Found> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|_| "update")?;
-    if let Some(tag) = value.get("tag_name").and_then(|v| v.as_str()) {
-        let url = value
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if url.is_empty() {
-            return Err("update");
-        }
-        return Ok(Found {
-            version: normalize(tag),
-            url,
-            notes: value
-                .get("body")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .chars()
-                .take(2000)
-                .collect(),
-        });
-    }
     let version = value
         .get("version")
         .and_then(|v| v.as_str())
         .ok_or("update")?;
-    let url = value.get("url").and_then(|v| v.as_str()).ok_or("update")?;
-    if url.is_empty() {
-        return Err("update");
-    }
+    let url = value
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|item| !item.is_empty())
+        .unwrap_or(RELEASES);
     crate::translate::endpoint(url).map_err(|_| "update")?;
     Ok(Found {
         version: normalize(version),
@@ -203,31 +137,53 @@ fn parts(version: &str) -> Vec<u64> {
         .collect()
 }
 
+fn install_kind() -> &'static str {
+    let Ok(exe) = std::env::current_exe() else {
+        return "direct";
+    };
+    let path = exe.to_string_lossy().replace('\\', "/").to_lowercase();
+    if path.contains("/caskroom/") || path.contains("/cellar/") {
+        "homebrew"
+    } else if path.contains("/scoop/apps/") {
+        "scoop"
+    } else {
+        "direct"
+    }
+}
+
+fn command_for(kind: &str) -> &'static str {
+    match kind {
+        "homebrew" => "brew upgrade --cask glowsnip",
+        "scoop" => "scoop update glowsnip",
+        _ => "",
+    }
+}
+
 fn status_of(config: &Config, found: Option<&Found>) -> Status {
     let current = current();
     let latest = found.map(|item| item.version.clone()).unwrap_or_default();
     let newer =
         found.is_some_and(|item| newer(&item.version, &current) && item.version != config.skip);
+    let install = install_kind().to_string();
     Status {
-        feed: config.feed.clone(),
         auto: config.auto,
         skip: config.skip.clone(),
         current,
         latest,
-        url: found.map(|item| item.url.clone()).unwrap_or_default(),
+        url: found
+            .map(|item| item.url.clone())
+            .unwrap_or_else(|| RELEASES.to_string()),
         notes: found.map(|item| item.notes.clone()).unwrap_or_default(),
         newer,
+        command: command_for(&install).to_string(),
+        install,
     }
 }
 
-fn fetch(feed: &str) -> Result<Found> {
-    let url = feed_url(feed)?;
+fn fetch() -> Result<Found> {
     let body = crate::http::get(
-        &url,
-        &[
-            ("Accept", "application/vnd.github+json, application/json"),
-            ("User-Agent", "GlowSnip"),
-        ],
+        CHANNEL,
+        &[("Accept", "application/json"), ("User-Agent", "GlowSnip")],
     )?;
     parse_release(&body)
 }
@@ -241,11 +197,8 @@ pub fn start(app: &AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(8));
         loop {
             let config = load(&handle);
-            if config.auto
-                && !config.feed.trim().is_empty()
-                && now().saturating_sub(config.checked) >= DAY
-            {
-                if let Ok(found) = fetch(&config.feed) {
+            if config.auto && now().saturating_sub(config.checked) >= DAY {
+                if let Ok(found) = fetch() {
                     if let Ok(mut last) = LAST.lock() {
                         *last = Some(found.clone());
                     }
@@ -280,17 +233,12 @@ pub fn update_config(window: WebviewWindow) -> Result<Status> {
 }
 
 #[tauri::command]
-pub fn update_save(window: WebviewWindow, feed: String, auto: bool) -> Result<Status> {
+pub fn update_save(window: WebviewWindow, auto: bool) -> Result<Status> {
     home(&window)?;
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
-    let feed = feed.trim().to_string();
-    if !feed.is_empty() {
-        feed_url(&feed)?;
-    }
     let mut config = load(window.app_handle());
-    config.feed = feed;
     config.auto = auto;
     save(window.app_handle(), &config)?;
     let last = LAST.lock().ok().and_then(|slot| slot.clone());
@@ -304,10 +252,7 @@ pub fn update_check(window: WebviewWindow) -> Result<Status> {
         return Err("denied");
     }
     let mut config = load(window.app_handle());
-    if config.feed.trim().is_empty() {
-        return Err("updateUrl");
-    }
-    let found = fetch(&config.feed)?;
+    let found = fetch()?;
     if let Ok(mut last) = LAST.lock() {
         *last = Some(found.clone());
     }
@@ -334,37 +279,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_github_and_cdn_feeds() {
+    fn channel_is_the_official_github_release() {
         assert_eq!(
-            feed_url("octo/glowsnip").unwrap(),
-            "https://api.github.com/repos/octo/glowsnip/releases/latest"
+            CHANNEL,
+            "https://github.com/zhouhua/GlowSnip/releases/latest/download/latest.json"
         );
-        assert_eq!(
-            feed_url("https://github.com/octo/glowsnip").unwrap(),
-            "https://api.github.com/repos/octo/glowsnip/releases/latest"
-        );
-        assert_eq!(
-            feed_url("https://cdn.example/glowsnip.json").unwrap(),
-            "https://cdn.example/glowsnip.json"
-        );
-        assert!(feed_url("http://cdn.example/glowsnip.json").is_err());
-        assert!(feed_url("").is_err());
     }
 
     #[test]
-    fn reads_github_and_cdn_payloads() {
-        let github = parse_release(
-            r#"{"tag_name":"v0.24.0","html_url":"https://github.com/octo/glowsnip/releases/tag/v0.24.0","body":"notes"}"#,
+    fn reads_official_latest_json() {
+        let found = parse_release(
+            r#"{"version":"0.24.0","url":"https://github.com/zhouhua/GlowSnip/releases/tag/v0.24.0","notes":"notes"}"#,
         )
         .unwrap();
-        assert_eq!(github.version, "0.24.0");
-        let cdn = parse_release(
-            r#"{"version":"0.24.0","url":"https://cdn.example/GlowSnip.zip","notes":"notes"}"#,
-        )
-        .unwrap();
-        assert_eq!(cdn.url, "https://cdn.example/GlowSnip.zip");
+        assert_eq!(found.version, "0.24.0");
         assert!(newer("0.24.0", "0.23.0"));
         assert!(!newer("0.23.0", "0.23.0"));
         assert!(!newer("0.22.9", "0.23.0"));
+        assert!(parse_release(r#"{"version":"0.24.0","url":"http://cdn.example/app"}"#).is_err());
     }
 }

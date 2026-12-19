@@ -54,10 +54,10 @@ function Home() {
   const [keyError, setKeyError] = useState('')
   const [keyFails, setKeyFails] = useState<string[]>([])
   const [welcome, setWelcome] = useState(() => localStorage.welcomed !== '1')
-  const [feed, setFeed] = useState('')
   const [autoUpdate, setAutoUpdate] = useState(true)
   const [updateNote, setUpdateNote] = useState('')
   const [updateUrl, setUpdateUrl] = useState('')
+  const [updateCommand, setUpdateCommand] = useState('')
   const [latest, setLatest] = useState('')
   const [mcpOn, setMcpOn] = useState(false)
   const [mcpPort, setMcpPort] = useState(17321)
@@ -103,7 +103,6 @@ function Home() {
     void native
       .updateConfig()
       .then((status) => {
-        setFeed(status.feed)
         setAutoUpdate(status.auto)
       })
       .catch(() => {})
@@ -120,6 +119,7 @@ function Home() {
       if (!status.newer) return
       setLatest(status.latest)
       setUpdateUrl(status.url)
+      setUpdateCommand(status.command)
       setUpdateNote(
         t(`发现新版本 ${status.latest}`, `Version ${status.latest} is available`),
       )
@@ -386,30 +386,20 @@ function Home() {
               onClick={() => {
                 const next = !autoUpdate
                 setAutoUpdate(next)
-                void native.updateSave(feed, next).catch((e) => setFailure(e))
+                void native.updateSave(next).catch((e) => setFailure(e))
               }}
             >
               <i />
             </button>
-            <input
-              value={feed}
-              aria-label={t('更新地址', 'Update feed')}
-              placeholder={t('GitHub 仓库或 https JSON 地址', 'GitHub repo or https JSON URL')}
-              onChange={(e) => setFeed(e.target.value)}
-              onBlur={() => {
-                if (!native.available) return
-                void native.updateSave(feed, autoUpdate).catch((e) => setFailure(e))
-              }}
-            />
             <button
               disabled={!native.available}
               onClick={() => {
                 void native
-                  .updateSave(feed, autoUpdate)
-                  .then(() => native.updateCheck())
+                  .updateCheck()
                   .then((status) => {
                     setLatest(status.latest)
-                    setUpdateUrl(status.url)
+                    setUpdateUrl(status.newer ? status.url : '')
+                    setUpdateCommand(status.newer ? status.command : '')
                     setUpdateNote(
                       status.newer
                         ? t(`发现新版本 ${status.latest}`, `Version ${status.latest} is available`)
@@ -424,6 +414,7 @@ function Home() {
             {updateNote && <small>{updateNote}</small>}
             {updateUrl && latest && (
               <>
+                {updateCommand && <small>{updateCommand}</small>}
                 <button
                   onClick={() => {
                     void native.openLink(updateUrl).catch((e) => setFailure(e))
@@ -438,6 +429,7 @@ function Home() {
                       .then(() => {
                         setUpdateNote('')
                         setUpdateUrl('')
+                        setUpdateCommand('')
                       })
                       .catch((e) => setFailure(e))
                   }}

@@ -363,7 +363,6 @@ export const native = {
   cancel: (id: number) => invoke<void>('cancel', { id }),
   updateConfig: () =>
     invoke<{
-      feed: string
       auto: boolean
       skip: string
       current: string
@@ -371,10 +370,11 @@ export const native = {
       url: string
       notes: string
       newer: boolean
+      install: string
+      command: string
     }>('update_config'),
-  updateSave: (feed: string, auto: boolean) =>
+  updateSave: (auto: boolean) =>
     invoke<{
-      feed: string
       auto: boolean
       skip: string
       current: string
@@ -382,10 +382,11 @@ export const native = {
       url: string
       notes: string
       newer: boolean
-    }>('update_save', { feed, auto }),
+      install: string
+      command: string
+    }>('update_save', { auto }),
   updateCheck: () =>
     invoke<{
-      feed: string
       auto: boolean
       skip: string
       current: string
@@ -393,10 +394,11 @@ export const native = {
       url: string
       notes: string
       newer: boolean
+      install: string
+      command: string
     }>('update_check'),
   updateSkip: (version: string) =>
     invoke<{
-      feed: string
       auto: boolean
       skip: string
       current: string
@@ -404,10 +406,11 @@ export const native = {
       url: string
       notes: string
       newer: boolean
+      install: string
+      command: string
     }>('update_skip', { version }),
   onUpdate: (
     fn: (status: {
-      feed: string
       auto: boolean
       skip: string
       current: string
@@ -415,10 +418,11 @@ export const native = {
       url: string
       notes: string
       newer: boolean
+      install: string
+      command: string
     }) => void,
   ) =>
     listen<{
-      feed: string
       auto: boolean
       skip: string
       current: string
@@ -426,6 +430,8 @@ export const native = {
       url: string
       notes: string
       newer: boolean
+      install: string
+      command: string
     }>('update-available', (event) => fn(event.payload)),
   mcpConfig: () =>
     invoke<{ enabled: boolean; running: boolean; port: number; token: string }>('mcp_config'),

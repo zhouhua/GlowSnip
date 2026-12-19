@@ -128,11 +128,6 @@ export const errorText = (err: unknown) => {
       )
     case 'update':
       return t('无法检查新版本。', 'Cannot check for a new version.')
-    case 'updateUrl':
-      return t(
-        '请填写 GitHub 仓库或 https 更新地址。只有本机服务可以使用 http。',
-        'Enter a GitHub repository or an https update address. Plain http is allowed only for a service on this machine.',
-      )
     case 'mcp':
       return t('无法启动本地插件接口。', 'Cannot start the local plugin interface.')
     case 'capture':

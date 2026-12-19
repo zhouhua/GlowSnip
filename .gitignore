@@ -19,4 +19,5 @@ playwright-report/
 *.pfx
 *.mobileprovision
 .local/
+.omc/
 artifacts/
