@@ -90,10 +90,10 @@ pub fn post(url: &str, body: &str) -> Result<String> {
 
 #[cfg(target_os = "macos")]
 fn post_bytes(url: &str, body: &str) -> Result<String> {
-    use std::ffi::{c_char, CString};
+    use std::ffi::{c_char, c_void, CString};
     extern "C" {
         fn gs_http_post(url: *const c_char, body: *const c_char) -> *mut c_char;
-        fn free(ptr: *mut c_char);
+        fn free(ptr: *mut c_void);
     }
     let url = CString::new(url).map_err(|_| "translateUrl")?;
     let body = CString::new(body).map_err(|_| "translate")?;
@@ -105,7 +105,7 @@ fn post_bytes(url: &str, body: &str) -> Result<String> {
         .to_str()
         .map_err(|_| "translate")?
         .to_string();
-    unsafe { free(raw) };
+    unsafe { free(raw.cast()) };
     Ok(text)
 }
 
@@ -209,7 +209,13 @@ fn post_bytes(url: &str, body: &str) -> Result<String> {
         while ok {
             let mut buf = [0u8; 4096];
             let mut read = 0u32;
-            if WinHttpReadData(request, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read) == 0 {
+            if WinHttpReadData(
+                request,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read,
+            ) == 0
+            {
                 ok = false;
                 break;
             }

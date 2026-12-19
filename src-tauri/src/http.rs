@@ -56,7 +56,7 @@ fn post_bytes(
             out: *mut *mut c_char,
             out_len: *mut usize,
         ) -> i32;
-        fn free(ptr: *mut c_char);
+        fn free(ptr: *mut c_void);
     }
     struct Ctx {
         cancel: *const AtomicBool,
@@ -101,11 +101,11 @@ fn post_bytes(
         };
         let bytes = if ok == 0 && !raw.is_null() {
             let bytes = unsafe { std::slice::from_raw_parts(raw.cast::<u8>(), len) }.to_vec();
-            unsafe { free(raw) };
+            unsafe { free(raw.cast()) };
             Some(bytes)
         } else {
             if !raw.is_null() {
-                unsafe { free(raw) };
+                unsafe { free(raw.cast()) };
             }
             None
         };
@@ -309,7 +309,7 @@ fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
             out: *mut *mut c_char,
             out_len: *mut usize,
         ) -> i32;
-        fn free(ptr: *mut c_char);
+        fn free(ptr: *mut c_void);
     }
     extern "C" fn stopped(ctx: *mut c_void) -> i32 {
         i32::from(unsafe { &*(ctx as *const AtomicBool) }.load(Ordering::SeqCst))
@@ -330,12 +330,12 @@ fn get_bytes(url: &str, headers: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
     };
     if ok != 0 || raw.is_null() {
         if !raw.is_null() {
-            unsafe { free(raw) };
+            unsafe { free(raw.cast()) };
         }
         return Err("update");
     }
     let bytes = unsafe { std::slice::from_raw_parts(raw.cast::<u8>(), len) }.to_vec();
-    unsafe { free(raw) };
+    unsafe { free(raw.cast()) };
     Ok(bytes)
 }
 

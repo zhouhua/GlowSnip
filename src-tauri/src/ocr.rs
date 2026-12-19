@@ -59,10 +59,10 @@ pub fn recognize(image: &RgbaImage) -> Result<Vec<Line>> {
 
 #[cfg(target_os = "macos")]
 fn recognize_mac(pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>> {
-    use std::ffi::{c_char, CStr};
+    use std::ffi::{c_char, c_void, CStr};
     extern "C" {
         fn gs_recognize(pixels: *const u8, width: u32, height: u32) -> *mut c_char;
-        fn free(ptr: *mut c_char);
+        fn free(ptr: *mut c_void);
     }
     let ptr = unsafe { gs_recognize(pixels.as_ptr(), width, height) };
     if ptr.is_null() {
@@ -72,7 +72,7 @@ fn recognize_mac(pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>> {
         .to_str()
         .map_err(|_| "ocr")?
         .to_string();
-    unsafe { free(ptr) };
+    unsafe { free(ptr.cast()) };
     serde_json::from_str(&json).map_err(|_| "ocr")
 }
 
