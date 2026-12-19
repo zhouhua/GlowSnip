@@ -11,6 +11,7 @@ const languages = [
   ['es', '西班牙语', 'Spanish'],
 ] as const
 
+type Profile = { id: string; name: string; url: string; has_key: boolean }
 type Props = {
   url: string
   sourceLang: string
@@ -22,11 +23,16 @@ type Props = {
   bilingual: boolean
   busy: boolean
   ready: boolean
+  profiles: Profile[]
+  active: string
   setUrl: (url: string) => void
   setSourceLang: (lang: string) => void
   setTargetLang: (lang: string) => void
   setApiKey: (key: string) => void
   setBilingual: (on: boolean) => void
+  select: (id: string) => void
+  add: () => void
+  remove: () => void
   save: () => void
   run: () => void
   copy: () => void
@@ -92,6 +98,29 @@ export function TranslateSheet(props: Props) {
           'Opening this panel sends nothing. Translation sends only text read after redaction. The translated view stays on this device.',
         )}
       </p>
+      <label>
+        {t('当前配置', 'Current profile')}
+        <select
+          value={props.active}
+          aria-label={t('当前配置', 'Current profile')}
+          onChange={(e) => props.select(e.target.value)}
+        >
+          {props.profiles.length === 0 && <option value="">{t('默认', 'Default')}</option>}
+          {props.profiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="ai-presets">
+        <button type="button" onClick={props.add}>
+          {t('新建配置', 'New profile')}
+        </button>
+        <button type="button" disabled={!props.active} onClick={props.remove}>
+          {t('删除配置', 'Delete profile')}
+        </button>
+      </div>
       <label>
         {t('翻译服务地址', 'Translation service URL')}
         <input

@@ -231,9 +231,19 @@ export const native = {
   autostartSet: (enabled: boolean) => invoke<boolean>('autostart_set', { enabled }),
   copyText: (text: string) => invoke<void>('copy_text', { text }),
   translateConfig: () =>
-    invoke<{ url: string; source: string; target: string; has_key: boolean }>('translate_config'),
+    invoke<{
+      url: string
+      source: string
+      target: string
+      has_key: boolean
+      active: string
+      profiles: { id: string; name: string; url: string; has_key: boolean }[]
+    }>('translate_config'),
   translateSave: (url: string, source: string, target: string, key: string | null) =>
     invoke<void>('translate_save', { url, source, target, key }),
+  translateSelect: (id: string) => invoke<void>('translate_select', { id }),
+  translateAdd: (name: string) => invoke<string>('translate_add', { name }),
+  translateRemove: (id: string) => invoke<void>('translate_remove', { id }),
   translateText: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
     invoke<{ source: string; translated: string }>('translate_text', { source, id, revision }),
   translateOutput: (
@@ -302,11 +312,13 @@ export const native = {
     inset: boolean,
     system: boolean,
     mic: boolean,
+    scale: number,
+    quality: number,
   ) =>
     invoke<string>('record_start', {
       id,
       revision,
-      opts: { cursor, format, zoom, clicks, spotlight, trail, keys, inset, system, mic },
+      opts: { cursor, format, zoom, clicks, spotlight, trail, keys, inset, system, mic, scale, quality },
     }),
   recordPause: () => invoke<void>('record_pause'),
   recordResume: () => invoke<void>('record_resume'),

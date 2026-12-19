@@ -629,11 +629,30 @@ fn copy_plain(text: String) -> Result<()> {
     copy_text(text)
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+struct TranslateProfile {
+    id: String,
+    name: String,
+    url: String,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct TranslatePrefs {
     url: String,
     source: String,
     target: String,
+    #[serde(default)]
+    active: String,
+    #[serde(default)]
+    profiles: Vec<TranslateProfile>,
+}
+
+#[derive(serde::Serialize)]
+struct TranslateProfileView {
+    id: String,
+    name: String,
+    url: String,
+    has_key: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -642,6 +661,74 @@ struct TranslateConfig {
     source: String,
     target: String,
     has_key: bool,
+    active: String,
+    profiles: Vec<TranslateProfileView>,
+}
+
+fn normalize_translate(mut prefs: TranslatePrefs) -> TranslatePrefs {
+    if prefs.profiles.is_empty() && !prefs.url.trim().is_empty() {
+        prefs.profiles.push(TranslateProfile {
+            id: "default".into(),
+            name: "默认".into(),
+            url: prefs.url.clone(),
+        });
+        prefs.active = "default".into();
+    }
+    prefs.profiles.retain(|profile| {
+        !profile.id.trim().is_empty()
+            && profile.id.len() <= 40
+            && profile
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && profile.name.chars().count() <= 40
+            && !profile.name.chars().any(char::is_control)
+    });
+    if prefs.profiles.len() > 8 {
+        prefs.profiles.truncate(8);
+    }
+    if prefs.profiles.is_empty() {
+        prefs.active.clear();
+        return prefs;
+    }
+    if !prefs
+        .profiles
+        .iter()
+        .any(|profile| profile.id == prefs.active)
+    {
+        prefs.active = prefs.profiles[0].id.clone();
+    }
+    if let Some(profile) = prefs
+        .profiles
+        .iter()
+        .find(|profile| profile.id == prefs.active)
+    {
+        prefs.url = profile.url.clone();
+    }
+    prefs
+}
+
+fn translate_profile_id(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err("translate");
+    }
+    let id: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let id = id.trim_matches('-').to_string();
+    if id.is_empty() {
+        Ok("profile".into())
+    } else {
+        Ok(id)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -685,6 +772,8 @@ fn load_translate_prefs(app: &tauri::AppHandle) -> TranslatePrefs {
         url: String::new(),
         source: "auto".into(),
         target: "zh".into(),
+        active: String::new(),
+        profiles: Vec::new(),
     };
     let Ok(dir) = translate_dir(app) else {
         return fallback;
@@ -692,16 +781,45 @@ fn load_translate_prefs(app: &tauri::AppHandle) -> TranslatePrefs {
     let Ok(text) = std::fs::read_to_string(dir.join("translate.json")) else {
         return fallback;
     };
-    serde_json::from_str(&text).unwrap_or(fallback)
+    normalize_translate(serde_json::from_str(&text).unwrap_or(fallback))
+}
+
+fn load_translate_keys(
+    app: &tauri::AppHandle,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let dir = translate_dir(app)?;
+    let mut keys = std::collections::BTreeMap::new();
+    if let Ok(bytes) = std::fs::read(dir.join("translate-keys")) {
+        let plain = vault::protect(&bytes, false)?;
+        keys = serde_json::from_slice(&plain).map_err(|_| "storage")?;
+    }
+    if let Ok(bytes) = std::fs::read(dir.join("translate-key")) {
+        let plain = vault::protect(&bytes, false)?;
+        let key = String::from_utf8(plain).map_err(|_| "storage")?;
+        keys.entry("default".into()).or_insert(key);
+    }
+    Ok(keys)
+}
+
+fn save_translate_keys(
+    app: &tauri::AppHandle,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    let dir = translate_dir(app)?;
+    let sealed = vault::protect(&serde_json::to_vec(keys).map_err(|_| "storage")?, true)?;
+    std::fs::write(dir.join("translate-keys"), sealed).map_err(|_| "storage")?;
+    let _ = std::fs::remove_file(dir.join("translate-key"));
+    Ok(())
 }
 
 fn load_translate_key(app: &tauri::AppHandle) -> Result<String> {
-    let path = translate_dir(app)?.join("translate-key");
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Ok(String::new());
-    };
-    let plain = vault::protect(&bytes, false)?;
-    String::from_utf8(plain).map_err(|_| "storage")
+    let prefs = load_translate_prefs(app);
+    let keys = load_translate_keys(app)?;
+    Ok(keys
+        .get(&prefs.active)
+        .cloned()
+        .or_else(|| keys.get("default").cloned())
+        .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -710,13 +828,26 @@ fn translate_config(app: tauri::AppHandle) -> Result<TranslateConfig> {
         return Err("denied");
     }
     let prefs = load_translate_prefs(&app);
+    let keys = load_translate_keys(&app).unwrap_or_default();
     Ok(TranslateConfig {
-        has_key: translate_dir(&app)
-            .map(|dir| dir.join("translate-key").is_file())
-            .unwrap_or(false),
+        has_key: keys
+            .get(&prefs.active)
+            .or_else(|| keys.get("default"))
+            .is_some_and(|key| !key.is_empty()),
         url: prefs.url,
         source: prefs.source,
         target: prefs.target,
+        active: prefs.active,
+        profiles: prefs
+            .profiles
+            .into_iter()
+            .map(|profile| TranslateProfileView {
+                has_key: keys.get(&profile.id).is_some_and(|key| !key.is_empty()),
+                id: profile.id,
+                name: profile.name,
+                url: profile.url,
+            })
+            .collect(),
     })
 }
 
@@ -739,28 +870,116 @@ fn translate_save(
     translate::language(&source, true)?;
     translate::language(&target, false)?;
     let dir = translate_dir(&app)?;
-    let prefs = TranslatePrefs {
-        url,
-        source,
-        target,
-    };
+    let mut prefs = load_translate_prefs(&app);
+    prefs.source = source;
+    prefs.target = target;
+    prefs.url = url.clone();
+    if prefs.profiles.is_empty() {
+        prefs.profiles.push(TranslateProfile {
+            id: "default".into(),
+            name: "默认".into(),
+            url: url.clone(),
+        });
+        prefs.active = "default".into();
+    }
+    if let Some(profile) = prefs
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == prefs.active)
+    {
+        profile.url = url;
+    }
     std::fs::write(
         dir.join("translate.json"),
-        serde_json::to_vec(&prefs).map_err(|_| "storage")?,
+        serde_json::to_vec(&normalize_translate(prefs.clone())).map_err(|_| "storage")?,
     )
     .map_err(|_| "storage")?;
     if let Some(key) = key {
-        let path = dir.join("translate-key");
-        if key.is_empty() {
-            let _ = std::fs::remove_file(path);
-        } else if key.chars().count() <= 500 {
-            let sealed = vault::protect(key.as_bytes(), true)?;
-            std::fs::write(path, sealed).map_err(|_| "storage")?;
-        } else {
+        if key.chars().count() > 500 {
             return Err("translate");
         }
+        let mut keys = load_translate_keys(&app)?;
+        if key.is_empty() {
+            keys.remove(&prefs.active);
+        } else {
+            keys.insert(prefs.active.clone(), key);
+        }
+        save_translate_keys(&app, &keys)?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn translate_select(app: tauri::AppHandle, id: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut prefs = load_translate_prefs(&app);
+    if !prefs.profiles.iter().any(|profile| profile.id == id) {
+        return Err("translate");
+    }
+    prefs.active = id;
+    let dir = translate_dir(&app)?;
+    std::fs::write(
+        dir.join("translate.json"),
+        serde_json::to_vec(&normalize_translate(prefs)).map_err(|_| "storage")?,
+    )
+    .map_err(|_| "storage")
+}
+
+#[tauri::command]
+fn translate_add(app: tauri::AppHandle, name: String) -> Result<String> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut prefs = load_translate_prefs(&app);
+    if prefs.profiles.len() >= 8 {
+        return Err("translate");
+    }
+    let mut id = translate_profile_id(&name)?;
+    let mut n = 2u32;
+    while prefs.profiles.iter().any(|profile| profile.id == id) {
+        id = format!("{}{n}", translate_profile_id(&name)?);
+        n += 1;
+    }
+    prefs.profiles.push(TranslateProfile {
+        id: id.clone(),
+        name: name.trim().to_string(),
+        url: String::new(),
+    });
+    prefs.active = id.clone();
+    let dir = translate_dir(&app)?;
+    std::fs::write(
+        dir.join("translate.json"),
+        serde_json::to_vec(&normalize_translate(prefs)).map_err(|_| "storage")?,
+    )
+    .map_err(|_| "storage")?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn translate_remove(app: tauri::AppHandle, id: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut prefs = load_translate_prefs(&app);
+    prefs.profiles.retain(|profile| profile.id != id);
+    if prefs.active == id {
+        prefs.active = prefs
+            .profiles
+            .first()
+            .map(|profile| profile.id.clone())
+            .unwrap_or_default();
+    }
+    let dir = translate_dir(&app)?;
+    std::fs::write(
+        dir.join("translate.json"),
+        serde_json::to_vec(&normalize_translate(prefs)).map_err(|_| "storage")?,
+    )
+    .map_err(|_| "storage")?;
+    let mut keys = load_translate_keys(&app)?;
+    keys.remove(&id);
+    save_translate_keys(&app, &keys)
 }
 
 #[tauri::command]
@@ -1686,12 +1905,17 @@ fn record_worker(
     } else {
         None
     };
+    let (out_w, out_h) = match record::scaled_size(spec.region.w, spec.region.h, spec.scale) {
+        Ok(size) => size,
+        Err(err) => return fail(&ready, &mut announced, err),
+    };
     let mut film = match movie::Movie::create_audio(
         &spec.path,
-        spec.region.w,
-        spec.region.h,
+        out_w,
+        out_h,
         spec.kind,
         want_audio,
+        spec.quality,
     ) {
         Ok(film) => film,
         Err(err) => return fail(&ready, &mut announced, err),
@@ -1897,7 +2121,21 @@ fn record_worker(
                 buffer = image.into_raw();
             }
         }
-        match film.push(&buffer, clock.elapsed()) {
+        let mut frame = buffer.clone();
+        if out_w != width || out_h != height {
+            if let Some(image) = image::RgbaImage::from_raw(width, height, frame) {
+                frame = image::imageops::resize(
+                    &image,
+                    out_w,
+                    out_h,
+                    image::imageops::FilterType::Triangle,
+                )
+                .into_raw();
+            } else {
+                frame = buffer.clone();
+            }
+        }
+        match film.push(&frame, clock.elapsed()) {
             Ok(true) => {
                 frames += 1;
                 if let Some(sound) = sound.as_mut() {
@@ -1934,6 +2172,8 @@ struct RecSpec {
     inset: bool,
     system: bool,
     mic: bool,
+    scale: u32,
+    quality: u32,
     kind: movie::Kind,
     ink: std::sync::Arc<Mutex<Vec<session::Mark>>>,
     born: std::sync::Arc<Mutex<Vec<u64>>>,
@@ -1953,6 +2193,8 @@ struct RecordStart {
     inset: Option<bool>,
     system: Option<bool>,
     mic: Option<bool>,
+    scale: Option<u32>,
+    quality: Option<u32>,
 }
 
 #[tauri::command]
@@ -1973,6 +2215,14 @@ fn record_start(
     let inset = opts.inset.unwrap_or(false);
     let system = opts.system.unwrap_or(true) && format == "mp4";
     let mic = opts.mic.unwrap_or(false) && format == "mp4";
+    let scale = match opts.scale.unwrap_or(100) {
+        50 | 75 | 100 => opts.scale.unwrap_or(100),
+        _ => return Err("record"),
+    };
+    let quality = match opts.quality.unwrap_or(100) {
+        50 | 100 | 150 => opts.quality.unwrap_or(100),
+        _ => return Err("record"),
+    };
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
@@ -2038,6 +2288,8 @@ fn record_start(
         inset,
         system,
         mic,
+        scale,
+        quality,
         kind,
         ink: std::sync::Arc::new(Mutex::new(Vec::new())),
         born: std::sync::Arc::new(Mutex::new(Vec::new())),
@@ -2686,6 +2938,9 @@ fn main() {
             copy_plain,
             translate_config,
             translate_save,
+            translate_select,
+            translate_add,
+            translate_remove,
             translate_text,
             translate_output,
             ai_config,
@@ -2959,5 +3214,18 @@ mod tests {
         assert_eq!(custom.key, Code::Digit7);
         assert_eq!("F9".parse::<Shortcut>().unwrap().key, Code::F9);
         assert!("Control+Shift".parse::<Shortcut>().is_err());
+    }
+
+    #[test]
+    fn old_translate_prefs_become_one_profile() {
+        let prefs = normalize_translate(
+            serde_json::from_str(
+                r#"{"url":"https://translate.example","source":"auto","target":"zh"}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(prefs.active, "default");
+        assert_eq!(prefs.profiles.len(), 1);
+        assert_eq!(prefs.url, "https://translate.example");
     }
 }

@@ -106,6 +106,7 @@ impl Movie {
         height: u32,
         kind: Kind,
         audio: bool,
+        quality: u32,
     ) -> Result<Self> {
         if kind == Kind::Gif {
             return Ok(Self {
@@ -118,7 +119,15 @@ impl Movie {
         {
             let text =
                 std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|_| "record")?;
-            let raw = unsafe { gs_movie_open(text.as_ptr(), width as i32, height as i32, audio) };
+            let raw = unsafe {
+                gs_movie_open(
+                    text.as_ptr(),
+                    width as i32,
+                    height as i32,
+                    audio,
+                    quality as i32,
+                )
+            };
             if raw.is_null() {
                 return Err("record");
             }
@@ -132,13 +141,13 @@ impl Movie {
         {
             Ok(Self {
                 path: path.to_path_buf(),
-                raw: MovieRaw::Win(WinMovie::create(path, width, height, audio)?),
+                raw: MovieRaw::Win(WinMovie::create(path, width, height, audio, quality)?),
                 done: false,
             })
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
-            let _ = (path, width, height, audio);
+            let _ = (path, width, height, audio, quality);
             Err("record")
         }
     }
@@ -359,6 +368,7 @@ extern "C" {
         width: i32,
         height: i32,
         audio: bool,
+        quality: i32,
     ) -> *mut std::ffi::c_void;
     fn gs_movie_frame(handle: *mut std::ffi::c_void, rgba: *const u8, pts_ms: i64) -> bool;
     fn gs_movie_pcm(
@@ -400,7 +410,7 @@ struct WinMovie {
 
 #[cfg(windows)]
 impl WinMovie {
-    fn create(path: &Path, width: u32, height: u32, audio: bool) -> Result<Self> {
+    fn create(path: &Path, width: u32, height: u32, audio: bool, quality: u32) -> Result<Self> {
         use windows::core::HSTRING;
         use windows::Win32::Media::MediaFoundation::*;
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -425,7 +435,11 @@ impl WinMovie {
             output
                 .SetUINT32(
                     &MF_MT_AVG_BITRATE,
-                    width.saturating_mul(height).saturating_mul(8),
+                    width
+                        .saturating_mul(height)
+                        .saturating_mul(8)
+                        .saturating_mul(quality.max(50))
+                        / 100,
                 )
                 .map_err(|_| "record")?;
             output
@@ -731,7 +745,7 @@ mod tests {
     fn encoder_writes_an_mp4_without_a_screen() {
         let path = std::env::temp_dir().join(format!("glowsnip-movie-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut movie = Movie::create_audio(&path, 16, 16, Kind::Mp4, false).unwrap();
+        let mut movie = Movie::create_audio(&path, 16, 16, Kind::Mp4, false, 100).unwrap();
         let red = [220u8, 30, 40, 255].repeat(16 * 16);
         let blue = [30u8, 50, 210, 255].repeat(16 * 16);
         assert!(movie.push(&red, 0).unwrap());
@@ -752,7 +766,7 @@ mod gif_tests {
     fn gif_writes_frames_without_a_screen() {
         let path = std::env::temp_dir().join(format!("glowsnip-movie-{}.gif", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut movie = Movie::create_audio(&path, 16, 16, Kind::Gif, false).unwrap();
+        let mut movie = Movie::create_audio(&path, 16, 16, Kind::Gif, false, 100).unwrap();
         let red = [220u8, 30, 40, 255].repeat(16 * 16);
         let blue = [30u8, 50, 210, 255].repeat(16 * 16);
         assert!(movie.push(&red, 0).unwrap());

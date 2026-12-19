@@ -452,6 +452,23 @@ dialog::backdrop {
   background: var(--paper);
   color: var(--ink);
 }
+.ocr-hint {
+  position: fixed;
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 280px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+}
+.ocr-hint button {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .welcome {
   position: fixed;
   inset: 0;

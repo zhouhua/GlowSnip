@@ -545,6 +545,18 @@ extern "C" {
 }
 
 /// H.264 wants even edges. The origin stays; only the far edge is trimmed.
+pub fn scaled_size(width: u32, height: u32, scale: u32) -> Result<(u32, u32)> {
+    if !matches!(scale, 50 | 75 | 100) {
+        return Err("record");
+    }
+    let w = (width.saturating_mul(scale) / 100) & !1;
+    let h = (height.saturating_mul(scale) / 100) & !1;
+    if w < 2 || h < 2 {
+        return Err("recordLarge");
+    }
+    Ok((w, h))
+}
+
 pub fn frame_size(region: Region) -> Result<Region> {
     let w = region.w - region.w % 2;
     let h = region.h - region.h % 2;
@@ -709,5 +721,7 @@ mod tests {
         laser(&mut laser_image, 12, 12);
         assert_ne!(laser_image.get_pixel(12, 12).0, [10, 10, 10, 255]);
         assert_eq!(laser_image.get_pixel(0, 0).0, [10, 10, 10, 255]);
+        assert_eq!(scaled_size(100, 80, 50).unwrap(), (50, 40));
+        assert_eq!(scaled_size(101, 81, 100).unwrap(), (100, 80));
     }
 }

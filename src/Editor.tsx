@@ -86,6 +86,7 @@ import { OcrSheet } from './OcrSheet'
 import { TranslateSheet } from './TranslateSheet'
 import { AiSheet, type AiTurn } from './AiSheet'
 import { ScrollSheet } from './ScrollSheet'
+import { findTokens } from './ocrText'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
@@ -164,6 +165,8 @@ type RecordPrefs = {
   preview: boolean
   system: boolean
   mic: boolean
+  scale: number
+  quality: number
 }
 
 function recordPrefs(): RecordPrefs {
@@ -181,6 +184,8 @@ function recordPrefs(): RecordPrefs {
     preview: true,
     system: true,
     mic: false,
+    scale: 100,
+    quality: 100,
   }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
@@ -205,6 +210,8 @@ function recordPrefs(): RecordPrefs {
       preview: parsed.preview !== false,
       system: parsed.system !== false,
       mic: parsed.mic === true,
+      scale: [50, 75, 100].includes(Number(parsed.scale)) ? Number(parsed.scale) : 100,
+      quality: [50, 100, 150].includes(Number(parsed.quality)) ? Number(parsed.quality) : 100,
     }
   } catch {
     return fallback
@@ -259,6 +266,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [ocrBusy, setOcrBusy] = useState(false)
   const [preview, setPreview] = useState<OcrLine[] | null>(null)
   const [codes, setCodes] = useState<ScanCode[]>([])
+  const [hint, setHint] = useState<{ x: number; y: number; items: string[] }>()
+  const hintTimer = useRef(0)
   const previewRev = useRef(-1)
   const [translateOpen, setTranslateOpen] = useState(false)
   const [translateUrl, setTranslateUrl] = useState('')
@@ -266,6 +275,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [translateTo, setTranslateTo] = useState('zh')
   const [translateKey, setTranslateKey] = useState('')
   const [translateKeySet, setTranslateKeySet] = useState(false)
+  const [translateProfiles, setTranslateProfiles] = useState<
+    { id: string; name: string; url: string; has_key: boolean }[]
+  >([])
+  const [translateActive, setTranslateActive] = useState('')
   const [translateSource, setTranslateSource] = useState('')
   const [translateOut, setTranslateOut] = useState('')
   const [translateRev, setTranslateRev] = useState(-1)
@@ -396,6 +409,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         prefs.inset,
         prefs.format === 'mp4' && prefs.system,
         prefs.format === 'mp4' && prefs.mic,
+        prefs.scale,
+        prefs.quality,
       )
       if (token !== recToken.current) {
         await native.recordCancel().catch(() => {})
@@ -752,6 +767,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setTranslateFrom(config.source || 'auto')
       setTranslateTo(config.target || 'zh')
       setTranslateKeySet(config.has_key)
+      setTranslateProfiles(config.profiles ?? [])
+      setTranslateActive(config.active ?? '')
       setTranslateKey('')
     } catch (e) {
       if (String(e) !== 'denied') setError(errorText(e))
@@ -1777,6 +1794,31 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                         setOcrLine(index)
                         setOcrWord(word)
                       }}
+                      onPointerEnter={(e) => {
+                        window.clearTimeout(hintTimer.current)
+                        const line = (ocr ?? preview)?.[index]
+                        if (!line || tool || drag) return
+                        hintTimer.current = window.setTimeout(() => {
+                          const items = [
+                            ...findTokens(line.text).map((token) => token.value),
+                            ...codes
+                              .filter(
+                                (code) =>
+                                  code.x < line.x + line.w &&
+                                  code.x + code.w > line.x &&
+                                  code.y < line.y + line.h &&
+                                  code.y + code.h > line.y,
+                              )
+                              .map((code) => code.text),
+                          ]
+                          if (items.length)
+                            setHint({ x: e.clientX, y: e.clientY, items: [...new Set(items)] })
+                        }, 300)
+                      }}
+                      onPointerLeave={() => {
+                        window.clearTimeout(hintTimer.current)
+                        setHint(undefined)
+                      }}
                     />
                   ))
                 })}
@@ -2300,6 +2342,30 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                 />
                 {t('麦克风', 'Microphone')}
               </label>
+              <label>
+                {t('成片尺寸', 'Output size')}
+                <select
+                  value={prefs.scale}
+                  aria-label={t('成片尺寸', 'Output size')}
+                  onChange={(e) => setPrefs({ ...prefs, scale: Number(e.target.value) })}
+                >
+                  <option value={100}>{t('原始', 'Original')}</option>
+                  <option value={75}>75%</option>
+                  <option value={50}>50%</option>
+                </select>
+              </label>
+              <label>
+                {t('画质', 'Quality')}
+                <select
+                  value={prefs.quality}
+                  aria-label={t('画质', 'Quality')}
+                  onChange={(e) => setPrefs({ ...prefs, quality: Number(e.target.value) })}
+                >
+                  <option value={50}>{t('较低', 'Lower')}</option>
+                  <option value={100}>{t('标准', 'Standard')}</option>
+                  <option value={150}>{t('较高', 'Higher')}</option>
+                </select>
+              </label>
             </>
           )}
           <label>
@@ -2396,6 +2462,28 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           </div>
         </div>
       )}
+      {hint && !tool && !drag && (
+        <div
+          className="ocr-hint"
+          style={{ left: hint.x + 12, top: hint.y + 12 }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {hint.items.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() =>
+                void native
+                  .copyText(item)
+                  .then(() => setNotice(t('已复制', 'Copied')))
+                  .catch((e) => setError(errorText(e)))
+              }
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+      )}
       {notice && !error && (
         <div role="status" className="toast">
           {notice}
@@ -2461,6 +2549,51 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           bilingual={bilingual}
           busy={translateBusy}
           ready={!!translateOut && translateRev === data.revision}
+          profiles={translateProfiles}
+          active={translateActive}
+          select={(id) => {
+            void native
+              .translateSelect(id)
+              .then(() => native.translateConfig())
+              .then((config) => {
+                setTranslateUrl(config.url)
+                setTranslateFrom(config.source || 'auto')
+                setTranslateTo(config.target || 'zh')
+                setTranslateKeySet(config.has_key)
+                setTranslateProfiles(config.profiles ?? [])
+                setTranslateActive(config.active ?? '')
+                setTranslateKey('')
+                setTranslateOut('')
+              })
+              .catch((e) => setError(errorText(e)))
+          }}
+          add={() => {
+            void native
+              .translateAdd(t('配置', 'Profile') + ' ' + ((translateProfiles.length || 0) + 1))
+              .then(() => native.translateConfig())
+              .then((config) => {
+                setTranslateUrl(config.url)
+                setTranslateProfiles(config.profiles ?? [])
+                setTranslateActive(config.active ?? '')
+                setTranslateKeySet(config.has_key)
+                setTranslateKey('')
+              })
+              .catch((e) => setError(errorText(e)))
+          }}
+          remove={() => {
+            if (!translateActive) return
+            void native
+              .translateRemove(translateActive)
+              .then(() => native.translateConfig())
+              .then((config) => {
+                setTranslateUrl(config.url)
+                setTranslateProfiles(config.profiles ?? [])
+                setTranslateActive(config.active ?? '')
+                setTranslateKeySet(config.has_key)
+                setTranslateKey('')
+              })
+              .catch((e) => setError(errorText(e)))
+          }}
           setUrl={setTranslateUrl}
           setSourceLang={(lang) => {
             setTranslateFrom(lang)

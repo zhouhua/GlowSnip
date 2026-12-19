@@ -25,6 +25,10 @@ export function PinSmart({ id, revision, mode, close }: Props) {
   const [translateTo, setTranslateTo] = useState('zh')
   const [translateKey, setTranslateKey] = useState('')
   const [translateKeySet, setTranslateKeySet] = useState(false)
+  const [translateProfiles, setTranslateProfiles] = useState<
+    { id: string; name: string; url: string; has_key: boolean }[]
+  >([])
+  const [translateActive, setTranslateActive] = useState('')
   const [translateSource, setTranslateSource] = useState('')
   const [translateOut, setTranslateOut] = useState('')
   const [translateRev, setTranslateRev] = useState(-1)
@@ -88,6 +92,8 @@ export function PinSmart({ id, revision, mode, close }: Props) {
         setTranslateFrom(config.source || 'auto')
         setTranslateTo(config.target || 'zh')
         setTranslateKeySet(config.has_key)
+        setTranslateProfiles(config.profiles ?? [])
+        setTranslateActive(config.active ?? '')
       })
       .catch((e) => {
         if (String(e) !== 'denied') setError(errorText(e))
@@ -309,6 +315,51 @@ export function PinSmart({ id, revision, mode, close }: Props) {
           bilingual={bilingual}
           busy={translateBusy}
           ready={!!translateOut && translateRev === revision}
+          profiles={translateProfiles}
+          active={translateActive}
+          select={(id) => {
+            void native
+              .translateSelect(id)
+              .then(() => native.translateConfig())
+              .then((config) => {
+                setTranslateUrl(config.url)
+                setTranslateFrom(config.source || 'auto')
+                setTranslateTo(config.target || 'zh')
+                setTranslateKeySet(config.has_key)
+                setTranslateProfiles(config.profiles ?? [])
+                setTranslateActive(config.active ?? '')
+                setTranslateKey('')
+                setTranslateOut('')
+              })
+              .catch((e) => setError(errorText(e)))
+          }}
+          add={() => {
+            void native
+              .translateAdd(t('配置', 'Profile') + ' ' + ((translateProfiles.length || 0) + 1))
+              .then(() => native.translateConfig())
+              .then((config) => {
+                setTranslateUrl(config.url)
+                setTranslateProfiles(config.profiles ?? [])
+                setTranslateActive(config.active ?? '')
+                setTranslateKeySet(config.has_key)
+                setTranslateKey('')
+              })
+              .catch((e) => setError(errorText(e)))
+          }}
+          remove={() => {
+            if (!translateActive) return
+            void native
+              .translateRemove(translateActive)
+              .then(() => native.translateConfig())
+              .then((config) => {
+                setTranslateUrl(config.url)
+                setTranslateProfiles(config.profiles ?? [])
+                setTranslateActive(config.active ?? '')
+                setTranslateKeySet(config.has_key)
+                setTranslateKey('')
+              })
+              .catch((e) => setError(errorText(e)))
+          }}
           setUrl={setTranslateUrl}
           setSourceLang={(lang) => {
             setTranslateFrom(lang)

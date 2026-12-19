@@ -33,7 +33,7 @@ static void gs_bgra(uint8_t *dst, size_t stride, const uint8_t *rgba, int32_t wi
     }
 }
 
-void *gs_movie_open(const char *path, int32_t width, int32_t height, bool audio) {
+void *gs_movie_open(const char *path, int32_t width, int32_t height, bool audio, int32_t quality) {
     if (!path || width < 2 || height < 2 || (width & 1) || (height & 1))
         return NULL;
     NSError *error = nil;
@@ -43,6 +43,10 @@ void *gs_movie_open(const char *path, int32_t width, int32_t height, bool audio)
     if (!writer)
         return NULL;
     NSInteger rate = (NSInteger)width * height * 8;
+    if (quality == 50)
+        rate = rate / 2;
+    else if (quality == 150)
+        rate = rate + rate / 2;
     if (rate < 2 * 1000 * 1000)
         rate = 2 * 1000 * 1000;
     NSDictionary *settings = @{
