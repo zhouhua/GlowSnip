@@ -21,6 +21,7 @@ type Props = {
   translated: string
   bilingual: boolean
   busy: boolean
+  ready: boolean
   setUrl: (url: string) => void
   setSourceLang: (lang: string) => void
   setTargetLang: (lang: string) => void
@@ -29,6 +30,8 @@ type Props = {
   save: () => void
   run: () => void
   copy: () => void
+  saveBitmap: () => void
+  pinBitmap: () => void
   close: () => void
 }
 
@@ -138,6 +141,12 @@ export function TranslateSheet(props: Props) {
         </button>
         <button disabled={!props.translated} onClick={props.copy}>
           {t('复制译文', 'Copy translation')}
+        </button>
+        <button disabled={!props.ready || props.busy} onClick={props.saveBitmap}>
+          {t('保存译图', 'Save translated image')}
+        </button>
+        <button disabled={!props.ready || props.busy} onClick={props.pinBitmap}>
+          {t('贴出译图', 'Pin translated image')}
         </button>
         <button className="primary" disabled={props.busy} onClick={props.run}>
           {props.busy ? t('正在翻译', 'Translating') : t('翻译', 'Translate')}

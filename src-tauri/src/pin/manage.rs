@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn dimensions(l: Layout, min: Size<u32>) -> Size<u32> {
+pub fn dimensions(l: &Layout, min: Size<u32>) -> Size<u32> {
     if l.expanded.is_some() {
         return min;
     }
@@ -184,7 +184,7 @@ fn monitor(app: AppHandle) {
                             }
                             p.dragging = false;
                             p.layout.pos = [pos.x, pos.y];
-                            pins.record(p.layout, None)
+                            pins.record(&p.layout, None)
                         });
                         if result == Err("storage") {
                             report(&app, "storage")
@@ -228,13 +228,13 @@ pub fn install(app: &AppHandle) -> Result<Preferences> {
 pub(super) async fn reopen(app: &AppHandle, mut l: Layout, id: u64) -> Result<()> {
     let pins = app.state::<Pins>();
 
-    let doc = with_archive(&pins, |a| a.read(l, id))?;
+    let doc = with_archive(&pins, |a| a.read(&l, id))?;
     let home = app.get_webview_window("main").ok_or("window")?;
-    let size = dimensions(l, min_size(&home)?);
+    let size = dimensions(&l, min_size(&home)?);
     l.pos = reachable(app, l.pos, size);
     l.closed = None;
-    let w = present(app, id, doc, l, size).await?;
-    if let Err(e) = display(&w, id, &pins).and_then(|_| pins.record(l, None)) {
+    let w = present(app, id, doc, l.clone(), size).await?;
+    if let Err(e) = display(&w, id, &pins).and_then(|_| pins.record(&l, None)) {
         pins.remove(id);
         let _ = w.destroy();
         return Err(e);
@@ -300,7 +300,7 @@ fn update(app: &AppHandle, action: &str) -> Result<()> {
                 pins.access(w.label(), id, |p| {
                     p.layout.through = false;
                     p.bypass = false;
-                    pins.record(p.layout, None)
+                    pins.record(&p.layout, None)
                 })?;
             }
         }
@@ -328,7 +328,7 @@ fn update(app: &AppHandle, action: &str) -> Result<()> {
             .values()
             .filter(|p| p.visible)
         {
-            pins.record(p.layout, Some(&p.doc))?;
+            pins.record(&p.layout, Some(&p.doc))?;
         }
     }
     Ok(())
@@ -377,7 +377,7 @@ pub async fn fixture_restore(app: &AppHandle) -> Result<()> {
         return Err("stale");
     }
     panel::pin_preview(main.clone(), item.key, app.state()).await?;
-    reopen(app, *item, 900).await?;
+    reopen(app, item.clone(), 900).await?;
     panel::pin_control(main.clone(), item.key, panel::Control::Lock, app.state()).await?;
     if pins.access("pin-900", 900, |p| Ok(p.layout.locked))? {
         return Err("locked");

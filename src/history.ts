@@ -32,6 +32,7 @@ export function groups(
       date,
       clock(item.created),
       item.width + 'x' + item.height,
+      item.ocr ?? '',
     ]
       .join(' ')
       .toLowerCase()

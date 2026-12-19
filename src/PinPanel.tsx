@@ -24,6 +24,7 @@ import { Picture } from './LibraryDialogs'
 export function PinPanel() {
   const [items, setItems] = useState<PinCard[]>([])
   const [recent, setRecent] = useState(false)
+  const [group, setGroup] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const version = useRef(0)
@@ -63,9 +64,23 @@ export function PinPanel() {
       setBusy(false)
     }
   }
+  async function assign(key: number, next: string) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await native.pinGroup(key, next)
+      await refresh()
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   const closed = items.filter((i) => i.closed !== null)
   const open = items.filter((i) => i.closed === null)
-  const shown = recent ? closed : open
+  const names = [...new Set(items.map((i) => i.group).filter(Boolean))].sort()
+  const pool = recent ? closed : open
+  const shown = pool.filter((i) => !group || (group === '-' ? !i.group : i.group === group))
   return (
     <>
       <div className="pin-tabs">
@@ -79,6 +94,19 @@ export function PinPanel() {
           <RefreshCw />
         </button>
       </div>
+      <div className="pin-groups">
+        <button aria-pressed={!group} onClick={() => setGroup('')}>
+          {t('全部', 'All')}
+        </button>
+        <button aria-pressed={group === '-'} onClick={() => setGroup('-')}>
+          {t('未分组', 'Ungrouped')}
+        </button>
+        {names.map((name) => (
+          <button key={name} aria-pressed={group === name} onClick={() => setGroup(name)}>
+            {name}
+          </button>
+        ))}
+      </div>
       {error && (
         <div role="alert" className="library-error">
           {error}
@@ -90,9 +118,11 @@ export function PinPanel() {
             <Pin />
           </div>
           <h2>
-            {recent
-              ? t('没有最近关闭的贴图', 'No recently closed pins')
-              : t('桌面上还没有贴图', 'No open pins')}
+            {pool.length
+              ? t('这一组里没有贴图', 'No pins in this group')
+              : recent
+                ? t('没有最近关闭的贴图', 'No recently closed pins')
+                : t('桌面上还没有贴图', 'No open pins')}
           </h2>
           <p>
             {recent
@@ -162,6 +192,7 @@ export function PinPanel() {
                             t('不透明度 ', 'Opacity ') +
                             Math.round(item.alpha * 100) +
                             '%'}
+                        {item.group ? ' · ' + item.group : ''}
                       </small>
                     </div>
                     {recent && (
@@ -175,6 +206,19 @@ export function PinPanel() {
                       </button>
                     )}
                   </div>
+                  <label className="pin-group" onDoubleClick={(e) => e.stopPropagation()}>
+                    {t('分组', 'Group')}
+                    <input
+                      key={item.key + ':' + item.group}
+                      defaultValue={item.group}
+                      maxLength={32}
+                      disabled={busy || item.editing}
+                      aria-label={t('分组', 'Group')}
+                      onBlur={(e) => {
+                        if (e.target.value.trim() !== item.group) void assign(item.key, e.target.value)
+                      }}
+                    />
+                  </label>
                   {!recent && (
                     <div className="entry-actions" onDoubleClick={(e) => e.stopPropagation()}>
                       {actions.map(([op, Icon, label]) => (

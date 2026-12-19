@@ -34,7 +34,7 @@ impl Default for Preferences {
         }
     }
 }
-#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Layout {
     pub key: u64,
     pub pos: [i32; 2],
@@ -46,6 +46,8 @@ pub struct Layout {
     pub through: bool,
     pub expanded: Option<[i32; 2]>,
     pub closed: Option<u64>,
+    #[serde(default)]
+    pub group: String,
 }
 impl Layout {
     pub fn new(pos: [i32; 2], original: [u32; 2]) -> Self {
@@ -63,12 +65,15 @@ impl Layout {
             through: false,
             expanded: None,
             closed: None,
+            group: String::new(),
         }
     }
-    fn valid(self) -> bool {
+    fn valid(&self) -> bool {
         self.original.iter().all(|n| (1..=65536).contains(n))
             && (0.1..=5.).contains(&self.zoom)
             && (0.2..=1.).contains(&self.alpha)
+            && self.group.chars().count() <= 32
+            && !self.group.chars().any(char::is_control)
     }
 }
 pub struct Archive {
@@ -120,7 +125,7 @@ impl Archive {
         remove(&self.file(key, "pin"))?;
         remove(&self.file(key, "json"))
     }
-    pub fn record(&self, l: Layout, doc: Option<&Session>) -> Result<()> {
+    pub fn record(&self, l: &Layout, doc: Option<&Session>) -> Result<()> {
         let enabled = if l.closed.is_some() {
             self.prefs.recent
         } else {
@@ -149,7 +154,7 @@ impl Archive {
         }
         Ok(())
     }
-    pub fn read(&self, l: Layout, id: u64) -> Result<Session> {
+    pub fn read(&self, l: &Layout, id: u64) -> Result<Session> {
         let path = self.file(l.key, "pin");
         if !l.valid() || fs::metadata(&path).map_err(|_| "storage")?.len() > 512 * 1024 * 1024 {
             return Err("storage");
@@ -259,7 +264,7 @@ mod tests {
         let saved = doc();
         let mut l = item(18);
         let store = Archive::open(tmp.0.clone()).unwrap();
-        store.record(l, Some(&saved)).unwrap();
+        store.record(&l, Some(&saved)).unwrap();
         let data = fs::read(store.file(l.key, "pin")).unwrap();
         assert!(!data.windows(4).any(|s| s == b"\x89PNG"));
         l.alpha = 0.55;
@@ -267,12 +272,12 @@ mod tests {
         l.through = true;
         l.locked = true;
         l.expanded = Some([150, 100]);
-        store.record(l, None).unwrap();
+        store.record(&l, None).unwrap();
         assert_eq!(fs::read(store.file(l.key, "pin")).unwrap(), data);
         drop(store);
         let a = Archive::open(tmp.0.clone()).unwrap();
-        assert_eq!(a.list().unwrap(), [l]);
-        let mut restored = a.read(l, 44).unwrap();
+        assert_eq!(a.list().unwrap(), std::slice::from_ref(&l));
+        let mut restored = a.read(&l, 44).unwrap();
         assert_eq!(restored.id, 44);
         assert_eq!(restored.image, saved.image);
         assert_eq!(restored.edit.marks, saved.edit.marks);
@@ -287,10 +292,10 @@ mod tests {
         let saved = doc();
         let user = tmp.0.join("Export.png");
         fs::write(&user, b"test").unwrap();
-        a.record(item(40), Some(&saved)).unwrap();
+        a.record(&item(40), Some(&saved)).unwrap();
         for key in 1..=23 {
             a.record(
-                Layout {
+                &Layout {
                     closed: Some(time + key),
                     ..item(key)
                 },
@@ -319,23 +324,23 @@ mod tests {
             closed: Some(now()),
             ..item(4)
         };
-        a.record(item(7), Some(&doc())).unwrap();
-        a.record(closed, Some(&doc())).unwrap();
+        a.record(&item(7), Some(&doc())).unwrap();
+        a.record(&closed, Some(&doc())).unwrap();
         a.configure(Preferences {
             restore: false,
             ..a.prefs
         })
         .unwrap();
-        assert_eq!(a.list().unwrap(), [closed]);
+        assert_eq!(a.list().unwrap(), std::slice::from_ref(&closed));
         let mut a = Archive::open(tmp.0.clone()).unwrap();
-        a.record(item(7), Some(&doc())).unwrap();
+        a.record(&item(7), Some(&doc())).unwrap();
         assert!(!a.file(7, "pin").exists());
         a.configure(Preferences {
             recent: false,
             ..a.prefs
         })
         .unwrap();
-        a.record(closed, Some(&doc())).unwrap();
+        a.record(&closed, Some(&doc())).unwrap();
         assert!(a.list().unwrap().is_empty());
         assert!(!a.file(4, "pin").exists());
     }
@@ -344,12 +349,30 @@ mod tests {
         let tmp = Temp::new();
         let a = Archive::open(tmp.0.clone()).unwrap();
         let mut s = doc();
-        a.record(item(7), Some(&s)).unwrap();
+        a.record(&item(7), Some(&s)).unwrap();
         s.edit.marks[0].tool = Tool::Cover;
-        assert_eq!(a.record(item(3), Some(&s)), Err("storage"));
+        assert_eq!(a.record(&item(3), Some(&s)), Err("storage"));
         fs::copy(a.file(7, "pin"), a.file(3, "pin")).unwrap();
-        assert!(a.read(item(3), 1).is_err());
+        assert!(a.read(&item(3), 1).is_err());
         fs::write(a.file(7, "pin"), b"bad").unwrap();
-        assert!(a.read(item(7), 2).is_err());
+        assert!(a.read(&item(7), 2).is_err());
+    }
+    #[test]
+    fn old_layout_without_group_still_loads_and_keeps_assigned_group() {
+        let tmp = Temp::new();
+        let a = Archive::open(tmp.0.clone()).unwrap();
+        let mut layout = item(9);
+        a.record(&layout, Some(&doc())).unwrap();
+        let path = a.file(layout.key, "json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("group");
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(a.list().unwrap()[0].group, "");
+        layout.group = "评审".into();
+        a.record(&layout, None).unwrap();
+        drop(a);
+        let restored = Archive::open(tmp.0.clone()).unwrap();
+        assert_eq!(restored.list().unwrap(), [layout]);
     }
 }

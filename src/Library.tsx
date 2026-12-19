@@ -538,8 +538,11 @@ export function Library(props: Props) {
                   ref={search}
                   type="search"
                   value={query}
-                  placeholder={t('搜索截图或标签', 'Search captures')}
-                  title={t('按标题、标签、日期或尺寸搜索', 'Search by title, tag, date or size')}
+                  placeholder={t('搜索截图、标签或图中文字', 'Search captures or image text')}
+                  title={t(
+                    '按标题、标签、日期、尺寸或图中文字搜索',
+                    'Search by title, tag, date, size or image text',
+                  )}
                   onChange={(e) => {
                     setQuery(e.target.value)
                     setBatch(null)

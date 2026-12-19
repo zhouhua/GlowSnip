@@ -43,6 +43,10 @@ pub struct Entry {
     title: String,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    ocr: String,
+    #[serde(default)]
+    ocr_ready: bool,
     kind: Kind,
 }
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
@@ -110,7 +114,48 @@ impl Library {
             draft: None,
         };
         lib.prune(now())?;
+        lib.index_missing()?;
         Ok(lib)
+    }
+    fn index_text(image: &image::RgbaImage) -> String {
+        if cfg!(feature = "smoke-test") {
+            return String::new();
+        }
+        crate::ocr::recognize(image)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|line| line.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(20_000)
+            .collect()
+    }
+    fn index_missing(&mut self) -> Result<()> {
+        let pending = self
+            .catalog
+            .items
+            .iter()
+            .filter(|item| !item.ocr_ready)
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.catalog.clone();
+        for id in pending {
+            let Ok(doc) = self.load(id, id) else {
+                continue;
+            };
+            let Ok(rendered) = doc.render(doc.edit.revision) else {
+                continue;
+            };
+            if let Some(entry) = next.items.iter_mut().find(|item| item.id == id) {
+                entry.ocr = Self::index_text(&rendered);
+                entry.ocr_ready = true;
+            }
+        }
+        self.publish(next)
     }
     fn file(&self, id: u64, ext: &str) -> PathBuf {
         self.root.join(format!("{id}.{ext}"))
@@ -190,6 +235,8 @@ impl Library {
             favorite: false,
             title: String::new(),
             tags: vec![],
+            ocr: Self::index_text(&rendered),
+            ocr_ready: true,
         });
         next.prune(time);
         if next.get(id).is_err() {
@@ -230,6 +277,7 @@ impl Library {
 
             Change::List => {
                 self.prune(now())?;
+                self.index_missing()?;
                 return Ok(self.catalog.clone());
             }
             Change::Settings { policy } if policy.valid() => next.policy = policy,
@@ -603,6 +651,8 @@ mod tests {
             height: 1,
             title: String::new(),
             tags: vec![],
+            ocr: String::new(),
+            ocr_ready: true,
             bytes: mb * MB,
             kind: Kind::Save,
             favorite,
@@ -705,5 +755,29 @@ mod tests {
         fs::write(tmp.0.join("catalog.enc"), b"corrupt").unwrap();
         assert!(Library::open(tmp.0.clone()).is_err());
         assert!(file.exists());
+    }
+    #[test]
+    fn ocr_index_is_encrypted_backfilled_and_removed_with_the_record() {
+        let tmp = Temp::new();
+        let mut lib = Library::open(tmp.0.clone()).unwrap();
+        lib.insert(&safe_doc(), Kind::Save, now()).unwrap();
+        let id = lib.catalog.items[0].id;
+        let secret = "fixture-ocr-secret";
+        let mut next = lib.catalog.clone();
+        next.items[0].ocr = secret.into();
+        next.items[0].ocr_ready = false;
+        lib.publish(next).unwrap();
+        let data = fs::read(tmp.0.join("catalog.enc")).unwrap();
+        assert!(!data.windows(secret.len()).any(|p| p == secret.as_bytes()));
+        drop(lib);
+        let lib = Library::open(tmp.0.clone()).unwrap();
+        assert!(lib.catalog.items[0].ocr_ready);
+        assert_ne!(lib.catalog.items[0].ocr, secret);
+        let mut lib = lib;
+        lib.update(Change::Delete { id }).unwrap();
+        assert!(lib.catalog.items.is_empty());
+        assert!(!lib.file(id, "image").exists() && !lib.file(id, "thumb").exists());
+        let leftover = tmp.0.join(format!("{id}.ocr"));
+        assert!(!leftover.exists());
     }
 }

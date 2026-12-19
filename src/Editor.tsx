@@ -692,6 +692,22 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       setTranslateBusy(false)
     }
   }
+  async function outputTranslate(asPin: boolean) {
+    if (!translateOut || translateRev !== data.revision || translateBusy) return
+    setTranslateBusy(true)
+    setError('')
+    try {
+      const source = pin?.history ? 'draft' : pin ? 'pin' : 'capture'
+      await native.translateOutput(source, id, data.revision, translateOut, asPin)
+      setNotice(
+        asPin ? t('已贴出译图', 'Translated image pinned') : t('已保存译图', 'Translated image saved'),
+      )
+    } catch (e) {
+      if (String(e) !== 'denied' && String(e) !== 'dismissed') setError(errorText(e))
+    } finally {
+      setTranslateBusy(false)
+    }
+  }
   async function openAi() {
     if (!data.region) return
     setError('')
@@ -1987,6 +2003,7 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           translated={translateOut}
           bilingual={bilingual}
           busy={translateBusy}
+          ready={!!translateOut && translateRev === data.revision}
           setUrl={setTranslateUrl}
           setSourceLang={(lang) => {
             setTranslateFrom(lang)
@@ -2001,6 +2018,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           save={() => void saveTranslate()}
           run={() => void runTranslate()}
           copy={() => void copyRecognized(translateOut)}
+          saveBitmap={() => void outputTranslate(false)}
+          pinBitmap={() => void outputTranslate(true)}
           close={() => setTranslateOpen(false)}
         />
       )}

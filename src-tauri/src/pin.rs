@@ -73,7 +73,7 @@ pub struct Pins {
 }
 
 impl Pins {
-    fn record(&self, layout: Layout, doc: Option<&Session>) -> Result<()> {
+    fn record(&self, layout: &Layout, doc: Option<&Session>) -> Result<()> {
         if let Some(archive) = self.archive.get() {
             return archive.lock().map_err(|_| "storage")?.record(layout, doc);
         }
@@ -204,7 +204,7 @@ pub async fn pin_capture(
                 Err("stale")
             }
         })?;
-        pins.access(child.label(), id, |p| pins.record(p.layout, Some(&p.doc)))?;
+        pins.access(child.label(), id, |p| pins.record(&p.layout, Some(&p.doc)))?;
         display(&child, id, &pins)?;
         finish(&window, id, &state, false)?;
         #[cfg(feature = "smoke-test")]
@@ -243,7 +243,7 @@ pub async fn from_history(app: &AppHandle, doc: Session) -> Result<()> {
     layout.zoom = zoom;
     let w = present(app, id, doc, layout, size).await?;
     if let Err(error) = pins
-        .access(w.label(), id, |p| pins.record(p.layout, Some(&p.doc)))
+        .access(w.label(), id, |p| pins.record(&p.layout, Some(&p.doc)))
         .and_then(|_| display(&w, id, &pins))
     {
         pins.remove(id);
@@ -273,6 +273,9 @@ async fn present(
 ) -> Result<WebviewWindow> {
     let pins = app.state::<Pins>();
     let origin = Pos::new(layout.pos[0], layout.pos[1]);
+    let top = layout.top;
+    let alpha = layout.alpha;
+    let through = layout.through;
     let (tx, rx) = mpsc::channel();
     {
         let mut storage = pins.windows.lock().map_err(|_| "session")?;
@@ -306,7 +309,7 @@ async fn present(
     .shadow(true)
     .resizable(false)
     .skip_taskbar(true)
-    .always_on_top(layout.top)
+    .always_on_top(top)
     .disable_drag_drop_handler();
     #[cfg(feature = "smoke-test")]
     let builder = builder.on_document_title_changed(|window, title| {
@@ -337,10 +340,10 @@ async fn present(
         .await
         .map_err(|_| "window")?
         .map_err(|_| "window")?;
-        if layout.alpha != 1. {
-            platform::pin_alpha(&child, layout.alpha)?;
+        if alpha != 1. {
+            platform::pin_alpha(&child, alpha)?;
         }
-        if layout.through {
+        if through {
             child.set_ignore_cursor_events(true).map_err(|_| "window")?;
         }
         Ok(())
@@ -471,10 +474,10 @@ async fn run_command(
     use Command::*;
     let access = |f: &mut dyn FnMut(&mut Pin) -> Result<()>| {
         pins.access(window.label(), id, |p| {
-            let before = p.layout;
+            let before = p.layout.clone();
             f(p)?;
             if p.visible && p.layout != before {
-                pins.record(p.layout, None)?;
+                pins.record(&p.layout, None)?;
             }
             Ok(p.info())
         })
@@ -520,9 +523,9 @@ async fn run_command(
         }
         pins.access(window.label(), id, |p| {
             if p.visible {
-                let mut closed = p.layout;
+                let mut closed = p.layout.clone();
                 closed.closed = Some(now());
-                pins.record(closed, Some(&p.doc))?;
+                pins.record(&closed, Some(&p.doc))?;
                 p.visible = false;
             }
             Ok(())
@@ -576,18 +579,18 @@ async fn run_command(
         }
         Fold => {
             let (pos, _) = frame(&window)?;
-            let mut layout = pins.access(window.label(), id, |p| Ok(p.layout))?;
+            let mut layout = pins.access(window.label(), id, |p| Ok(p.layout.clone()))?;
             if let Some(expanded) = layout.expanded.take() {
                 layout.pos = expanded;
             } else {
                 layout.pos = [pos.x, pos.y];
                 layout.expanded = Some(layout.pos);
             }
-            let size = manage::dimensions(layout, min_size(&window)?);
+            let size = manage::dimensions(&layout, min_size(&window)?);
             layout.pos = manage::reachable(window.app_handle(), layout.pos, size);
             place(&window, Pos::new(layout.pos[0], layout.pos[1]), size)?;
             return access(&mut |p| {
-                p.layout = layout;
+                p.layout = layout.clone();
                 Ok(())
             });
         }
@@ -658,7 +661,7 @@ async fn run_command(
             let next = pins.access(window.label(), id, |p| {
                 if let Commit { revision } = command {
                     let doc = snapshot(p.draft.as_ref().ok_or("stale")?, revision)?;
-                    pins.record(p.layout, Some(&doc))?;
+                    pins.record(&p.layout, Some(&doc))?;
                     p.doc = doc;
                 }
                 p.draft = None;

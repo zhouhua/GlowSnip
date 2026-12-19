@@ -703,6 +703,44 @@
 .pin-tabs .icon-btn {
   margin-left: auto;
 }
+.pin-groups {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  overflow: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+.pin-groups button {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--sub);
+  height: 30px;
+  white-space: nowrap;
+}
+.pin-groups button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--active);
+}
+.pin-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.pin-group input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  padding: 0 8px;
+}
 .pin-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -755,6 +793,7 @@
 }
 @media (prefers-color-scheme: dark) {
   .pin-tabs button[aria-pressed='true'],
+  .pin-groups button[aria-pressed='true'],
   .batch-bar button:first-child,
   .tag-filter button[aria-pressed='true'],
   .pin-cards button[aria-pressed='true'],

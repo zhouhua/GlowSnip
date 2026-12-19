@@ -15,6 +15,7 @@ pub struct Card {
     zoom: f64,
     alpha: f64,
     revision: u64,
+    group: String,
 }
 impl Card {
     fn new(l: Layout, id: Option<u64>, editing: bool, revision: u64) -> Self {
@@ -31,6 +32,7 @@ impl Card {
             zoom: l.zoom,
             alpha: l.alpha,
             revision,
+            group: l.group,
         }
     }
 }
@@ -61,7 +63,14 @@ pub async fn pin_list(window: WebviewWindow, pins: State<'_, Pins>) -> Result<Ve
         .map_err(|_| "session")?
         .iter()
         .filter(|(_, p)| p.visible)
-        .map(|(&id, p)| Card::new(p.layout, Some(id), p.draft.is_some(), p.doc.edit.revision))
+        .map(|(&id, p)| {
+            Card::new(
+                p.layout.clone(),
+                Some(id),
+                p.draft.is_some(),
+                p.doc.edit.revision,
+            )
+        })
         .collect::<Vec<_>>();
     items.sort_by_key(|c| std::cmp::Reverse(c.key));
     for item in &mut items {
@@ -104,7 +113,7 @@ pub async fn pin_preview(
         .into_iter()
         .find(|l| l.key == key)
         .ok_or("stale")?;
-    let doc = with_archive(&pins, |a| a.read(l, 0))?;
+    let doc = with_archive(&pins, |a| a.read(&l, 0))?;
     preview(&doc)
 }
 
@@ -197,5 +206,45 @@ pub async fn pin_control(
         w.eval("window.dispatchEvent(new Event('pin-refresh'))")
             .map_err(|_| "window")?;
     }
+    Ok(())
+}
+
+fn clean_group(group: &str) -> Result<String> {
+    let group = group.trim();
+    if group.chars().count() > 32 || group.chars().any(char::is_control) {
+        return Err("invalid");
+    }
+    Ok(group.to_owned())
+}
+
+#[tauri::command]
+pub async fn pin_group(
+    window: WebviewWindow,
+    key: u64,
+    group: String,
+    pins: State<'_, Pins>,
+) -> Result<()> {
+    home(&window)?;
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let group = clean_group(&group)?;
+    if let Ok(id) = active(&pins, key) {
+        pins.access(&format!("pin-{id}"), id, |p| {
+            if p.draft.is_some() {
+                return Err("busy");
+            }
+            p.layout.group = group.clone();
+            pins.record(&p.layout, None)
+        })?;
+    } else {
+        let mut layout = recent(&pins)?
+            .into_iter()
+            .find(|l| l.key == key)
+            .ok_or("stale")?;
+        layout.group = group;
+        with_archive(&pins, |a| a.record(&layout, None))?;
+    }
+    let _ = window.emit_to("main", "pins-changed", ());
     Ok(())
 }

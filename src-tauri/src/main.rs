@@ -19,6 +19,7 @@ mod session;
 mod smoke;
 mod text;
 mod translate;
+mod translate_bitmap;
 mod vault;
 
 use session::{Action, Edit, Region, Result, Session};
@@ -658,6 +659,51 @@ async fn translate_text(
         source: text,
         translated,
     })
+}
+
+#[tauri::command]
+async fn translate_output(
+    window: WebviewWindow,
+    source: String,
+    id: u64,
+    revision: u64,
+    text: String,
+    pin: bool,
+    state: State<'_, Desktop>,
+) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let image = match source.as_str() {
+        "capture" => state.access(window.label(), id, |a| {
+            if a.data.edit.revision != revision {
+                return Err("stale");
+            }
+            a.data.render(revision)
+        })?,
+        "draft" => {
+            home(&window)?;
+            history::rendered(window.app_handle(), id, revision)?
+        }
+        "pin" => pin::rendered(&window, id, revision)?,
+        _ => return Err("translate"),
+    };
+    let composed = translate_bitmap::overlay(&image, &text)?;
+    translate_alive(&window, &state, &source, id, revision)?;
+    if pin {
+        let app = window.app_handle().clone();
+        let next = app.state::<Desktop>().next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (w, h) = composed.dimensions();
+        let mut doc = Session::new(next, composed);
+        doc.edit.region = Some(Region { x: 0, y: 0, w, h });
+        translate_alive(&window, &state, &source, id, revision)?;
+        return pin::from_history(&app, doc).await;
+    }
+    let dest = output::destination(&window, output::Format::Png, false).await?;
+    translate_alive(&window, &state, &source, id, revision)?;
+    std::fs::write(&dest, session::png(&composed)?).map_err(|_| "save")?;
+    output::remember(window.app_handle(), &dest);
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -1759,6 +1805,7 @@ fn main() {
             pin::panel::pin_list,
             pin::panel::pin_preview,
             pin::panel::pin_control,
+            pin::panel::pin_group,
             pin::pin_capture,
             pin::pin_pixels,
             pin::pin_action,
@@ -1777,6 +1824,7 @@ fn main() {
             translate_config,
             translate_save,
             translate_text,
+            translate_output,
             ai_config,
             ai_save,
             ai_stop,

@@ -106,6 +106,7 @@ export type HistoryEntry = {
   title: string
   kind: 'copy' | 'save' | 'edit' | 'import'
   tags?: string[]
+  ocr?: string
 }
 export type Policy = { enabled: boolean; days: number; mb: number }
 export type Catalog = { colors?: [number, boolean][]; policy: Policy; items: HistoryEntry[] }
@@ -122,6 +123,7 @@ export type PinCard = {
   zoom: number
   alpha: number
   revision: number
+  group: string
 }
 export type PinControl =
   | 'locate'
@@ -146,6 +148,7 @@ export const native = {
   pins: () => invoke<PinCard[]>('pin_list'),
   pinPreview: (key: number) => invoke<ArrayBuffer>('pin_preview', { key }),
   pinControl: (key: number, action: PinControl) => invoke<void>('pin_control', { key, action }),
+  pinGroup: (key: number, group: string) => invoke<void>('pin_group', { key, group }),
   importImage: (data: ArrayBuffer) => invoke<{ id: number; edit: Edit }>('import_image', data),
   draftOutput: (id: number, revision: number, save: boolean, output?: Output, quick = false) =>
     invoke<void>('draft_output', { id, revision, save, quick, output }),
@@ -202,6 +205,13 @@ export const native = {
     invoke<void>('translate_save', { url, source, target, key }),
   translateText: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
     invoke<{ source: string; translated: string }>('translate_text', { source, id, revision }),
+  translateOutput: (
+    source: 'capture' | 'draft' | 'pin',
+    id: number,
+    revision: number,
+    text: string,
+    pin: boolean,
+  ) => invoke<void>('translate_output', { source, id, revision, text, pin }),
   aiConfig: () => invoke<{ url: string; model: string; has_key: boolean }>('ai_config'),
   aiSave: (url: string, model: string, key: string | null) =>
     invoke<void>('ai_save', { url, model, key }),

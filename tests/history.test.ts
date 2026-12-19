@@ -36,3 +36,8 @@ it('applies an exact tag filter and also searches partial tag names', () => {
   expect(groups([tagged, b], false, '', '', '截图', '项目').size).toBe(0)
   expect(groups([tagged, b], false, '', '', '截图', '本周').size).toBe(1)
 })
+it('matches recognized image text without requiring a title', () => {
+  const indexed = { ...a, title: '', ocr: '会议纪要 第三稿' }
+  expect(groups([indexed, b], false, '纪要', '', '截图').get(dayKey(a.created))).toEqual([indexed])
+  expect(groups([indexed, b], false, '第三稿', 'save', '截图').size).toBe(0)
+})

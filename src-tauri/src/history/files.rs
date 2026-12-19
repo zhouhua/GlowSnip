@@ -243,6 +243,8 @@ mod tests {
             title: String::new(),
             kind: Kind::Copy,
             tags: vec![],
+            ocr: String::new(),
+            ocr_ready: true,
         }
     }
     #[test]
@@ -250,6 +252,8 @@ mod tests {
         let old = r#"{"id":1,"created":1000,"width":20,"height":10,"bytes":42,"favorite":false,"title":"fixture","kind":"copy"}"#;
         let item: Entry = serde_json::from_str(old).unwrap();
         assert!(item.tags.is_empty());
+        assert!(item.ocr.is_empty());
+        assert!(!item.ocr_ready);
         let mut catalog = Catalog {
             items: vec![item, row(2), row(3)],
             ..Default::default()
