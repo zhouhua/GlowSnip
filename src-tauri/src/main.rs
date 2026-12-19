@@ -9,6 +9,7 @@ mod pin_store;
 mod platform;
 mod redaction;
 mod screens;
+mod scroll;
 mod session;
 #[cfg(feature = "smoke-test")]
 mod smoke;
@@ -40,6 +41,7 @@ struct Meta {
 #[serde(rename_all = "lowercase")]
 enum Source {
     Screen,
+    Scroll,
     #[cfg(feature = "smoke-test")]
     Grid,
 }
@@ -49,6 +51,16 @@ struct Active {
     #[cfg(target_os = "macos")]
     display: u32,
     #[cfg(windows)]
+    origin: (i32, i32),
+    scroll: Option<ScrollSession>,
+}
+struct ScrollSession {
+    roll: scroll::Roll,
+    pending: Option<image::RgbaImage>,
+    region: Region,
+    busy: bool,
+    display: u32,
+    window_id: u32,
     origin: (i32, i32),
 }
 #[derive(Default)]
@@ -86,6 +98,7 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
     let state = app.state::<Desktop>();
     let captures = match source {
         Source::Screen => platform::capture()?,
+        Source::Scroll => return Err("scroll"),
         #[cfg(feature = "smoke-test")]
         Source::Grid => smoke::frames(state.next.load(Ordering::Relaxed) + 1),
     };
@@ -115,6 +128,7 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
                 display: cap.display,
                 #[cfg(windows)]
                 origin: cap.origin,
+                scroll: None,
             }
         })
         .collect();
@@ -438,6 +452,255 @@ async fn recognize(
 fn copy_plain(text: String) -> Result<()> {
     copy_text(text)
 }
+
+#[derive(serde::Serialize)]
+struct ScrollView {
+    width: u32,
+    height: u32,
+    added: u32,
+    phase: &'static str,
+    axis: &'static str,
+    forward: bool,
+    guess: u32,
+}
+
+fn scroll_view(roll: &scroll::Roll, push: Option<scroll::Push>) -> ScrollView {
+    let (width, height) = roll.image().dimensions();
+    let (phase, added, axis, forward, guess) = match push {
+        Some(scroll::Push::Grew {
+            added,
+            axis,
+            forward,
+        }) => (
+            "run",
+            added,
+            if axis == scroll::Axis::X { "x" } else { "y" },
+            forward,
+            0,
+        ),
+        Some(scroll::Push::Still) => ("still", 0, roll.axis_name(), true, 0),
+        Some(scroll::Push::Unsure {
+            axis,
+            forward,
+            guess,
+        }) => (
+            "unsure",
+            0,
+            if axis == scroll::Axis::X { "x" } else { "y" },
+            forward,
+            guess,
+        ),
+        None => ("ready", 0, roll.axis_name(), true, 0),
+    };
+    ScrollView {
+        width,
+        height,
+        added,
+        phase,
+        axis,
+        forward,
+        guess,
+    }
+}
+
+fn scroll_idle(window: &WebviewWindow) {
+    let _ = platform::scroll_mode(window, false);
+}
+
+#[tauri::command]
+fn scroll_begin(
+    window: WebviewWindow,
+    id: u64,
+    revision: u64,
+    state: State<Desktop>,
+) -> Result<ScrollView> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    if !platform::accessibility() {
+        return Err("accessibility");
+    }
+    let frame = state.access(window.label(), id, |a| {
+        if a.scroll.is_some() {
+            return Err("busy");
+        }
+        a.data.render(revision)
+    })?;
+    let roll = scroll::Roll::start(frame)?;
+    let region = state.access(window.label(), id, |a| a.data.edit.region.ok_or("empty"))?;
+    #[cfg(target_os = "macos")]
+    let (display, window_id, origin) = (
+        state.access(window.label(), id, |a| Ok(a.display))?,
+        platform::window_id(&window)?,
+        (0, 0),
+    );
+    #[cfg(windows)]
+    let (display, window_id, origin) = (0, 0, state.access(window.label(), id, |a| Ok(a.origin))?);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let (display, window_id, origin) = (0, 0, (0, 0));
+    state.access(window.label(), id, |a| {
+        if a.data.edit.revision != revision {
+            return Err("stale");
+        }
+        a.scroll = Some(ScrollSession {
+            roll,
+            pending: None,
+            region,
+            busy: false,
+            display,
+            window_id,
+            origin,
+        });
+        Ok(())
+    })?;
+    if let Err(err) = platform::scroll_mode(&window, true) {
+        let _ = state.access(window.label(), id, |a| {
+            a.scroll = None;
+            Ok(())
+        });
+        return Err(err);
+    }
+    state.access(window.label(), id, |a| {
+        Ok(scroll_view(&a.scroll.as_ref().ok_or("scroll")?.roll, None))
+    })
+}
+
+#[tauri::command]
+async fn scroll_step(
+    window: WebviewWindow,
+    id: u64,
+    forward: bool,
+    state: State<'_, Desktop>,
+) -> Result<ScrollView> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let shot = state.access(window.label(), id, |a| {
+        let job = a.scroll.as_mut().ok_or("scroll")?;
+        if job.busy {
+            return Err("busy");
+        }
+        job.busy = true;
+        Ok((job.display, job.origin, job.window_id, job.region))
+    })?;
+    let host = window.clone();
+    let captured = match tauri::async_runtime::spawn_blocking(move || {
+        platform::grab(shot.0, shot.1, shot.2, shot.3, forward)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err("scroll"),
+    };
+    let frame = match captured {
+        Ok(frame) => frame,
+        Err(err) => {
+            let _ = state.access(host.label(), id, |a| {
+                if let Some(job) = a.scroll.as_mut() {
+                    job.busy = false;
+                }
+                Ok(())
+            });
+            scroll_idle(&host);
+            if err == "pause" {
+                return state.access(host.label(), id, |a| {
+                    Ok(scroll_view(&a.scroll.as_ref().ok_or("scroll")?.roll, None))
+                });
+            }
+            return Err(err);
+        }
+    };
+    state.access(window.label(), id, |a| {
+        let job = a.scroll.as_mut().ok_or("scroll")?;
+        job.busy = false;
+        let push = job.roll.push(&frame)?;
+        if matches!(push, scroll::Push::Unsure { .. }) {
+            job.pending = Some(frame);
+        } else {
+            job.pending = None;
+        }
+        Ok(scroll_view(&job.roll, Some(push)))
+    })
+}
+
+#[tauri::command]
+fn scroll_hold(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<ScrollView> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let view = state.access(window.label(), id, |a| {
+        let job = a.scroll.as_mut().ok_or("scroll")?;
+        job.busy = false;
+        Ok(scroll_view(&job.roll, None))
+    })?;
+    scroll_idle(&window);
+    Ok(view)
+}
+
+#[tauri::command]
+fn scroll_apply(
+    window: WebviewWindow,
+    id: u64,
+    forward: bool,
+    shift: u32,
+    state: State<Desktop>,
+) -> Result<ScrollView> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    state.access(window.label(), id, |a| {
+        let job = a.scroll.as_mut().ok_or("scroll")?;
+        let frame = job.pending.clone().ok_or("scroll")?;
+        job.roll.force(&frame, forward, shift)?;
+        job.pending = None;
+        Ok(scroll_view(&job.roll, None))
+    })
+}
+
+#[tauri::command]
+fn scroll_undo(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<ScrollView> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    state.access(window.label(), id, |a| {
+        let job = a.scroll.as_mut().ok_or("scroll")?;
+        job.roll.undo()?;
+        job.pending = None;
+        Ok(scroll_view(&job.roll, None))
+    })
+}
+
+#[tauri::command]
+fn scroll_finish(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<Edit> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let edit = state.access(window.label(), id, |a| {
+        let job = a.scroll.take().ok_or("scroll")?;
+        let (w, h) = job.roll.image().dimensions();
+        let edit = a.data.adopt(job.roll.image().clone())?;
+        a.meta.width = w;
+        a.meta.height = h;
+        a.meta.source = Source::Scroll;
+        a.meta.windows.clear();
+        Ok(edit)
+    })?;
+    scroll_idle(&window);
+    Ok(edit)
+}
+
+#[tauri::command]
+fn scroll_cancel(window: WebviewWindow, id: u64, state: State<Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let _ = state.access(window.label(), id, |a| {
+        a.scroll = None;
+        Ok(())
+    });
+    scroll_idle(&window);
+    Ok(())
+}
 #[tauri::command]
 async fn output_size(
     window: WebviewWindow,
@@ -582,6 +845,13 @@ fn main() {
             export,
             recognize,
             copy_plain,
+            scroll_begin,
+            scroll_step,
+            scroll_hold,
+            scroll_apply,
+            scroll_undo,
+            scroll_finish,
+            scroll_cancel,
             output_size,
             hotkey,
             load_failed,
@@ -746,6 +1016,7 @@ mod tests {
             display: 0,
             #[cfg(windows)]
             origin: (0, 0),
+            scroll: None,
         };
         *state.current.lock().unwrap() = Some(screens::Screens::new(vec![entry]));
         assert_eq!(state.access("main", 42, |_| Ok(())), Err("denied"));

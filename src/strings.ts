@@ -78,6 +78,15 @@ export const errorText = (err: unknown) => {
       )
     case 'stale':
       return t('选区已经改变，请重试。', 'Selection changed. Please retry.')
+    case 'accessibility':
+      return t(
+        '请在系统设置的「隐私与安全性 → 辅助功能」允许 GlowSnip，才能滚动其他窗口。',
+        'Allow GlowSnip under System Settings → Privacy & Security → Accessibility to scroll other windows.',
+      )
+    case 'scroll':
+      return t('无法继续拼接这段画面。', 'Cannot continue stitching this capture.')
+    case 'large':
+      return t('长图已达到尺寸上限。', 'The long capture reached its size limit.')
     case 'capture':
       return t(
         '屏幕捕获失败，请检查权限和显示器连接。',

@@ -22,6 +22,7 @@ import {
   Grid2X2,
   Pin,
   Trash2,
+  ChevronsDown,
   ScanText,
   ZoomIn,
   Type,
@@ -35,6 +36,7 @@ import {
   type Mark,
   type Meta,
   type OcrLine,
+  type ScrollState,
   type Tool,
 } from './native'
 import {
@@ -77,6 +79,7 @@ import { paintLoupe } from './loupe'
 import { readPrefs, type Output } from './exportSettings'
 import { SaveSheet } from './SaveSheet'
 import { OcrSheet } from './OcrSheet'
+import { ScrollSheet } from './ScrollSheet'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
@@ -185,6 +188,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [ocrLine, setOcrLine] = useState<number | null>(null)
   const [ocrText, setOcrText] = useState('')
   const [ocrBusy, setOcrBusy] = useState(false)
+  const [scroll, setScroll] = useState<ScrollState | null>(null)
+  const scrollRun = useRef(false)
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 1500)
@@ -228,8 +233,15 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const hideTools = !!drag || !data.region
   const close = () => {
     if (locked.current) return
-    if (pin) void pin.finish().catch((e) => setError(errorText(e)))
-    else void native.cancel(id)
+    void (async () => {
+      if (scroll || scrollRun.current) {
+        scrollRun.current = false
+        await native.scrollCancel(id).catch(() => {})
+        setScroll(null)
+      }
+      if (pin) await pin.finish().catch((e) => setError(errorText(e)))
+      else await native.cancel(id)
+    })()
   }
   useEffect(() => {
     async function ready() {
@@ -502,6 +514,90 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       if (String(e) !== 'denied') setError(errorText(e))
     }
   }
+  async function stopScroll(view: ScrollState) {
+    scrollRun.current = false
+    try {
+      await native.scrollHold(id)
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+    setScroll({ ...view, phase: view.phase === 'run' ? 'ready' : view.phase })
+  }
+  async function runScroll(forward: boolean) {
+    scrollRun.current = true
+    setScroll((current) => (current ? { ...current, phase: 'run' } : current))
+    let stills = 0
+    let steps = 0
+    try {
+      while (scrollRun.current && steps < 48) {
+        const view = await native.scrollStep(id, forward)
+        steps += 1
+        if (!scrollRun.current || steps >= 48) {
+          await stopScroll(view)
+          return
+        }
+        if (view.phase === 'still' && stills < 1) {
+          stills += 1
+          setScroll(view)
+          continue
+        }
+        if (view.phase !== 'run') {
+          await stopScroll(view)
+          return
+        }
+        stills = 0
+        setScroll(view)
+      }
+    } catch (e) {
+      scrollRun.current = false
+      setScroll(null)
+      if (String(e) !== 'denied') setError(errorText(e))
+      await native.scrollCancel(id).catch(() => {})
+    }
+  }
+  async function beginScroll() {
+    if (!data.region || pin || active.current || locked.current) return
+    const next = writing ? await finishText() : data
+    if (!next?.region) return
+    setError('')
+    setOcr(null)
+    try {
+      const view = await native.scrollBegin(id, next.revision)
+      setScroll(view)
+      void runScroll(true)
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
+  async function oneScroll(forward: boolean) {
+    if (scrollRun.current) return
+    try {
+      const view = await native.scrollStep(id, forward)
+      await stopScroll(view)
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
+  async function finishScroll() {
+    scrollRun.current = false
+    try {
+      const edit = await native.scrollFinish(id)
+      const details = await native.meta(id)
+      const raw = await native.pixels(id)
+      const base = canvas.current!
+      base.width = details.width
+      base.height = details.height
+      source.current = new ImageData(new Uint8ClampedArray(raw), base.width, base.height)
+      base.getContext('2d')!.putImageData(source.current, 0, 0)
+      setMeta(details)
+      setData(edit)
+      setFocus(undefined)
+      setOcr(null)
+      setScroll(null)
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
   async function beginSave() {
     if (!data.region || active.current || locked.current) return
     if (writing && !(await finishText())) return
@@ -751,6 +847,17 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         }
         return
       }
+      if (scroll) {
+        if (k === 'escape') {
+          e.preventDefault()
+          if (scrollRun.current) scrollRun.current = false
+          else {
+            void native.scrollCancel(id)
+            setScroll(null)
+          }
+        }
+        return
+      }
       if (writing) {
         if (k === 'escape') {
           e.preventDefault()
@@ -818,6 +925,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       if (data.region && !cmd && !e.altKey && !e.repeat && k === 'o') {
         e.preventDefault()
         void readText()
+      }
+      if (!pin && data.region && !cmd && !e.altKey && !e.repeat && k === 'l') {
+        e.preventDefault()
+        void beginScroll()
       }
       if (cmd && k === 'a') {
         e.preventDefault()
@@ -1109,6 +1220,17 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           >
             <ScanText />
           </button>
+          {!pin && (
+            <button
+              title={t('长截图 (L)', 'Scrolling capture (L)')}
+              aria-label={t('长截图', 'Scrolling capture')}
+              aria-pressed={scroll !== null}
+              disabled={!data.region}
+              onClick={() => void beginScroll()}
+            >
+              <ChevronsDown />
+            </button>
+          )}
           <b />
           <button
             disabled={!!writing}
@@ -1300,6 +1422,35 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         <div role="status" className="toast">
           {notice}
         </div>
+      )}
+      {scroll && (
+        <ScrollSheet
+          view={scroll}
+          running={scroll.phase === 'run'}
+          pause={() => {
+            scrollRun.current = false
+          }}
+          resume={(forward) => void runScroll(forward)}
+          step={(forward) => void oneScroll(forward)}
+          apply={(forward, shift) => {
+            void native
+              .scrollApply(id, forward, shift)
+              .then(setScroll)
+              .catch((e) => setError(errorText(e)))
+          }}
+          undo={() => {
+            void native
+              .scrollUndo(id)
+              .then(setScroll)
+              .catch((e) => setError(errorText(e)))
+          }}
+          finish={() => void finishScroll()}
+          close={() => {
+            scrollRun.current = false
+            void native.scrollCancel(id)
+            setScroll(null)
+          }}
+        />
       )}
       {ocr && (
         <OcrSheet

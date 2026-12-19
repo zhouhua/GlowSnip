@@ -4,7 +4,16 @@ import type { Region, Point } from './geometry'
 import type { Output } from './exportSettings'
 import type { PermissionAdapter, PermissionStatus } from '../packages/permission-guide/react'
 
-export type Source = 'screen' | 'grid' | 'pin'
+export type Source = 'screen' | 'grid' | 'pin' | 'scroll'
+export type ScrollState = {
+  width: number
+  height: number
+  added: number
+  phase: 'run' | 'still' | 'unsure' | 'ready'
+  axis: '' | 'x' | 'y'
+  forward: boolean
+  guess: number
+}
 export type Meta = {
   id: number
   width: number
@@ -179,5 +188,13 @@ export const native = {
   recognize: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
     invoke<OcrLine[]>('recognize', { source, id, revision }),
   copyText: (text: string) => invoke<void>('copy_text', { text }),
+  scrollBegin: (id: number, revision: number) => invoke<ScrollState>('scroll_begin', { id, revision }),
+  scrollStep: (id: number, forward: boolean) => invoke<ScrollState>('scroll_step', { id, forward }),
+  scrollHold: (id: number) => invoke<ScrollState>('scroll_hold', { id }),
+  scrollApply: (id: number, forward: boolean, shift: number) =>
+    invoke<ScrollState>('scroll_apply', { id, forward, shift }),
+  scrollUndo: (id: number) => invoke<ScrollState>('scroll_undo', { id }),
+  scrollFinish: (id: number) => invoke<Edit>('scroll_finish', { id }),
+  scrollCancel: (id: number) => invoke<void>('scroll_cancel', { id }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

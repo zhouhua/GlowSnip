@@ -64,7 +64,10 @@ impl Desktop {
     }
     pub fn apply(&self, label: &str, id: u64, revision: u64, action: Action) -> Result<Edit> {
         self.group(label, id, |screens| {
-            if !screens.pending.is_empty() || screens.items.len() != 1 {
+            if !screens.pending.is_empty()
+                || screens.items.len() != 1
+                || screens.items[0].scroll.is_some()
+            {
                 return Err("busy");
             }
             screens.items[0].data.apply(revision, action)
@@ -160,6 +163,7 @@ mod tests {
                 display: id as u32,
                 #[cfg(windows)]
                 origin: if id == 1 { (0, 0) } else { (-100, -30) },
+                scroll: None,
             }
         });
         Desktop {

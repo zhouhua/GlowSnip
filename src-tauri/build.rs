@@ -51,6 +51,7 @@ fn main() {
             "AppKit",
             "Foundation",
             "Vision",
+            "ApplicationServices",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

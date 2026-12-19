@@ -211,6 +211,22 @@ impl Session {
         Ok(s.clone())
     }
 
+    /// Replace the frozen screen with a stitched scroll image. Marks were already flattened.
+    pub fn adopt(&mut self, image: RgbaImage) -> Result<Edit> {
+        let (w, h) = image.dimensions();
+        if w == 0 || h == 0 || w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 24_000_000 {
+            return Err("large");
+        }
+        self.image = image;
+        self.steps.clear();
+        self.future.clear();
+        self.edit.marks.clear();
+        self.edit.region = Some(Region { x: 0, y: 0, w, h });
+        self.edit.redo = false;
+        self.edit.revision = self.edit.revision.saturating_add(1);
+        Ok(self.edit.clone())
+    }
+
     pub fn render(&self, revision: u64) -> Result<RgbaImage> {
         if self.edit.revision != revision {
             return Err("stale");
