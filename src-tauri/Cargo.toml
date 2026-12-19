@@ -1,6 +1,6 @@
 [package]
 name = "glowsnip"
-version = "0.1.16"
+version = "0.2.0"
 edition = "2021"
 build = "build.rs"
 
@@ -24,6 +24,7 @@ mac-permission-guide = { path = "../packages/permission-guide" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+windows = { version = "0.61", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams"] }
 
 [profile.dev]
 debug = 0

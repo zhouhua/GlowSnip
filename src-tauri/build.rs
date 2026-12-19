@@ -1,6 +1,7 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/capture.m");
+        println!("cargo:rerun-if-changed=src/ocr.m");
         println!("cargo:rerun-if-changed=src/PinVault.swift");
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -40,10 +41,17 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CryptoKit");
         cc::Build::new()
             .file("src/capture.m")
+            .file("src/ocr.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=14.0")
             .compile("capture");
-        for framework in ["ScreenCaptureKit", "CoreGraphics", "AppKit", "Foundation"] {
+        for framework in [
+            "ScreenCaptureKit",
+            "CoreGraphics",
+            "AppKit",
+            "Foundation",
+            "Vision",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

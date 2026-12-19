@@ -22,12 +22,21 @@ import {
   Grid2X2,
   Pin,
   Trash2,
+  ScanText,
   ZoomIn,
   Type,
   Undo2,
   X,
 } from 'lucide-react'
-import { native, type Action, type Edit, type Mark, type Meta, type Tool } from './native'
+import {
+  native,
+  type Action,
+  type Edit,
+  type Mark,
+  type Meta,
+  type OcrLine,
+  type Tool,
+} from './native'
 import {
   clamp,
   contains,
@@ -67,6 +76,7 @@ import { extend, movement, type Gesture } from './gesture'
 import { paintLoupe } from './loupe'
 import { readPrefs, type Output } from './exportSettings'
 import { SaveSheet } from './SaveSheet'
+import { OcrSheet } from './OcrSheet'
 const palette = [0xff5147, 0xf79427, 0xffd343, 0x20bf8a, 0x427bff, 0x1a1d2c, 0xffffff]
 const tools = [
   ['box', RectangleHorizontal, t('矩形', 'Rectangle')],
@@ -171,6 +181,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [sheet, setSheet] = useState(false)
+  const [ocr, setOcr] = useState<OcrLine[] | null>(null)
+  const [ocrLine, setOcrLine] = useState<number | null>(null)
+  const [ocrText, setOcrText] = useState('')
+  const [ocrBusy, setOcrBusy] = useState(false)
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 1500)
@@ -462,6 +476,32 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       pixelScale: meta?.source === 'screen' ? Math.max(1, Number(sx.toFixed(4))) : 1,
     }
   }
+  async function readText() {
+    if (!data.region || active.current || locked.current) return
+    const next = writing ? await finishText() : data
+    if (!next?.region) return
+    setError('')
+    setOcrBusy(true)
+    try {
+      const source = pin?.history ? 'draft' : pin ? 'pin' : 'capture'
+      const lines = await native.recognize(source, id, next.revision)
+      setOcr(lines)
+      setOcrLine(null)
+      setOcrText(lines.map((line) => line.text).join('\n'))
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setOcrBusy(false)
+    }
+  }
+  async function copyRecognized(text: string) {
+    try {
+      await native.copyText(text)
+      setNotice(t('已复制文字', 'Text copied'))
+    } catch (e) {
+      if (String(e) !== 'denied') setError(errorText(e))
+    }
+  }
   async function beginSave() {
     if (!data.region || active.current || locked.current) return
     if (writing && !(await finishText())) return
@@ -704,6 +744,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         }
         return
       }
+      if (ocr) {
+        if (k === 'escape') {
+          e.preventDefault()
+          setOcr(null)
+        }
+        return
+      }
       if (writing) {
         if (k === 'escape') {
           e.preventDefault()
@@ -768,6 +815,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         return
       }
       if (!pin && k === 'g' && !cmd) setGlow(!glow)
+      if (data.region && !cmd && !e.altKey && !e.repeat && k === 'o') {
+        e.preventDefault()
+        void readText()
+      }
       if (cmd && k === 'a') {
         e.preventDefault()
         if (!pin) void apply({ op: 'select', value: full(meta) })
@@ -905,6 +956,20 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
                   />
                 ),
               )}
+              {ocr &&
+                data.region &&
+                ocr.map((line, index) => (
+                  <rect
+                    key={index}
+                    className={ocrLine === index ? 'ocr-hit current' : 'ocr-hit'}
+                    x={data.region!.x + line.x}
+                    y={data.region!.y + line.y}
+                    width={line.w}
+                    height={line.h}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setOcrLine(index)}
+                  />
+                ))}
               {drag?.mark && !drag.editing && (
                 <MarkPreview mark={drag.mark} number={nextNumber} scale={sx} />
               )}
@@ -1034,6 +1099,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               )}
             </button>
           ))}
+          <b />
+          <button
+            title={t('识别文字 (O)', 'Recognize text (O)')}
+            aria-label={t('识别文字', 'Recognize text')}
+            aria-pressed={ocr !== null}
+            disabled={ocrBusy || !data.region}
+            onClick={() => void readText()}
+          >
+            <ScanText />
+          </button>
           <b />
           <button
             disabled={!!writing}
@@ -1225,6 +1300,16 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         <div role="status" className="toast">
           {notice}
         </div>
+      )}
+      {ocr && (
+        <OcrSheet
+          text={ocrText}
+          line={ocrLine}
+          busy={ocrBusy}
+          change={setOcrText}
+          copy={(text) => void copyRecognized(text)}
+          close={() => setOcr(null)}
+        />
       )}
       {sheet && data.region && (
         <SaveSheet

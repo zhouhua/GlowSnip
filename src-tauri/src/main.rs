@@ -2,6 +2,7 @@
 mod annotation;
 mod color;
 mod history;
+mod ocr;
 mod output;
 mod pin;
 mod pin_store;
@@ -293,6 +294,16 @@ fn edit(
     state.apply(window.label(), id, revision, action)
 }
 
+fn copy_text(text: String) -> Result<()> {
+    if text.chars().count() > 100_000 {
+        return Err("ocr");
+    }
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
+    cb.set_text(text).map_err(|_| "copy")
+}
 fn copy_image(out: &image::RgbaImage) -> Result<()> {
     let mut cb = arboard::Clipboard::new().map_err(|_| "copy")?;
     cb.set_image(arboard::ImageData {
@@ -401,6 +412,31 @@ async fn export(
         },
     );
     Ok(())
+}
+#[tauri::command]
+async fn recognize(
+    window: WebviewWindow,
+    source: String,
+    id: u64,
+    revision: u64,
+    state: State<'_, Desktop>,
+) -> Result<Vec<ocr::Line>> {
+    let image = match source.as_str() {
+        "capture" => state.access(window.label(), id, |a| a.data.render(revision))?,
+        "draft" => {
+            home(&window)?;
+            history::rendered(window.app_handle(), id, revision)?
+        }
+        "pin" => pin::rendered(&window, id, revision)?,
+        _ => return Err("ocr"),
+    };
+    tauri::async_runtime::spawn_blocking(move || ocr::recognize(&image))
+        .await
+        .map_err(|_| "ocr")?
+}
+#[tauri::command(rename = "copy_text")]
+fn copy_plain(text: String) -> Result<()> {
+    copy_text(text)
 }
 #[tauri::command]
 async fn output_size(
@@ -544,6 +580,8 @@ fn main() {
             edit,
             cancel,
             export,
+            recognize,
+            copy_plain,
             output_size,
             hotkey,
             load_failed,

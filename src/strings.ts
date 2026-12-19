@@ -67,6 +67,10 @@ export const errorText = (err: unknown) => {
       return t('无法写入剪贴板，请重试或保存文件。', 'Clipboard unavailable. Retry or save a file.')
     case 'save':
       return t('写入失败，请换一个位置。', 'Cannot write here. Choose a different location.')
+    case 'ocr':
+      return t('无法识别这段画面。', 'Cannot recognize text in this selection.')
+    case 'empty':
+      return t('请先框选一块画面。', 'Select an area first.')
     case 'output':
       return t(
         '无法按这个尺寸或格式导出。',

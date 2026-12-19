@@ -40,6 +40,7 @@ export type Mark = {
   fill?: number | null
 }
 export type Edit = { region: Region | null; marks: Mark[]; revision: number; redo: boolean }
+export type OcrLine = { text: string; x: number; y: number; w: number; h: number }
 export type Action =
   | { op: 'select'; value: Region }
   | { op: 'draw'; value: Mark }
@@ -175,5 +176,8 @@ export const native = {
     invoke<Edit>('edit', { id, revision, action }),
   export: (id: number, revision: number, save: boolean, output?: Output, quick = false) =>
     invoke<void>('export', { id, revision, save, quick, output }),
+  recognize: (source: 'capture' | 'draft' | 'pin', id: number, revision: number) =>
+    invoke<OcrLine[]>('recognize', { source, id, revision }),
+  copyText: (text: string) => invoke<void>('copy_text', { text }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

@@ -213,6 +213,79 @@ dialog::backdrop {
   width: 16px;
   height: 16px;
 }
+.ocr-sheet {
+  position: absolute;
+  z-index: 6;
+  right: 16px;
+  bottom: 16px;
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(420px, calc(100vh - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--lift);
+}
+.ocr-sheet header,
+.ocr-sheet footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ocr-sheet h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.ocr-sheet header button {
+  margin-left: auto;
+}
+.ocr-sheet p {
+  margin: 0;
+  color: var(--sub);
+  font-size: 12px;
+}
+.ocr-sheet textarea {
+  min-height: 140px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 13px/1.5 sans-serif;
+  padding: 8px;
+  user-select: text;
+}
+.ocr-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 72px;
+  overflow: auto;
+}
+.ocr-tokens button {
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  user-select: text;
+}
+.ocr-hit {
+  fill: #6366f133;
+  stroke: #6366f1;
+  stroke-width: 2;
+  pointer-events: all;
+  cursor: pointer;
+}
+.ocr-hit.current {
+  fill: #6366f166;
+  stroke-width: 3;
+}
 .library dialog header {
   display: flex;
   align-items: center;
