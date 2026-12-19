@@ -52,6 +52,7 @@ function Home() {
   const [binding, setBinding] = useState(false)
   const [keyError, setKeyError] = useState('')
   const [keyFails, setKeyFails] = useState<string[]>([])
+  const [welcome, setWelcome] = useState(() => localStorage.welcomed !== '1')
   const running = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
   async function start(picker = false, intent = '') {
@@ -160,6 +161,52 @@ function Home() {
     setKeyError('')
   }
   return (
+    <>
+    {welcome && native.available && (
+      <div className="welcome" role="dialog" aria-label={t('欢迎使用 GlowSnip', 'Welcome to GlowSnip')}>
+        <div className="welcome-card">
+          <div className="welcome-glow" />
+          <h1>{t('欢迎使用 GlowSnip', 'Welcome to GlowSnip')}</h1>
+          <p>
+            {t(
+              '按下截图快捷键即可冻结画面。普通截图不需要登录，也不会上传。',
+              'Press the capture shortcut to freeze the screen. Ordinary capture needs no account and does not upload.',
+            )}
+          </p>
+          <p>
+            {t('当前截图键', 'Capture shortcut')} <Keys value={key} />
+          </p>
+          {permission.status === 'required' || permission.status === 'guiding' ? (
+            <p>{t('还需要允许屏幕录制。', 'Screen recording permission is still required.')}</p>
+          ) : (
+            <p>{t('屏幕录制已允许。', 'Screen recording is allowed.')}</p>
+          )}
+          <label>
+            <input
+              type="checkbox"
+              checked={autostart}
+              onChange={() => {
+                void native
+                  .autostartSet(!autostart)
+                  .then(setAutostart)
+                  .catch((e) => setFailure(e))
+              }}
+            />
+            {t('开机启动', 'Launch at login')}
+          </label>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              localStorage.welcomed = '1'
+              setWelcome(false)
+            }}
+          >
+            {t('开始使用', 'Get started')}
+          </button>
+        </div>
+      </div>
+    )}
     <Library
       start={() => void start()}
       pick={() => void start(true)}
@@ -386,6 +433,7 @@ function Home() {
         </footer>
       </dialog>
     </Library>
+    </>
   )
 }
 document.documentElement.lang = zh ? 'zh-CN' : 'en'

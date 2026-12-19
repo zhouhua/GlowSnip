@@ -300,11 +300,13 @@ export const native = {
     trail: boolean,
     keys: boolean,
     inset: boolean,
+    system: boolean,
+    mic: boolean,
   ) =>
     invoke<string>('record_start', {
       id,
       revision,
-      opts: { cursor, format, zoom, clicks, spotlight, trail, keys, inset },
+      opts: { cursor, format, zoom, clicks, spotlight, trail, keys, inset, system, mic },
     }),
   recordPause: () => invoke<void>('record_pause'),
   recordResume: () => invoke<void>('record_resume'),
@@ -319,5 +321,8 @@ export const native = {
   recordInkOpen: (id: number) => invoke<void>('record_ink_open', { id }),
   recordInkClose: () => invoke<void>('record_ink_close'),
   recordInk: (marks: Mark[]) => invoke<void>('record_ink', { marks }),
+  recordInkPersist: (persist: boolean) => invoke<void>('record_ink_persist', { persist }),
+  recordLaser: (x: number, y: number) => invoke<void>('record_laser', { x, y }),
+  recordMic: (on: boolean) => invoke<void>('record_mic', { on }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

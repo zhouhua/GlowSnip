@@ -4,10 +4,11 @@ import { clamp, type Point } from './geometry'
 import { native, type Mark, type Tool } from './native'
 import { t } from './strings'
 
-const tools: { id: Tool; zh: string; en: string }[] = [
+const tools: { id: Tool | 'laser'; zh: string; en: string }[] = [
   { id: 'pen', zh: '画笔', en: 'Pen' },
   { id: 'arrow', zh: '箭头', en: 'Arrow' },
   { id: 'box', zh: '矩形', en: 'Box' },
+  { id: 'laser', zh: '激光笔', en: 'Laser' },
 ]
 const colors = [0xff5147, 0xffd343, 0x3dd68c, 0x4c8dff, 0xffffff]
 
@@ -21,10 +22,11 @@ function pixel(event: ReactPointer, node: HTMLElement, width: number, height: nu
 
 export function RecordInk({ width, height }: { width: number; height: number }) {
   const stage = useRef<HTMLDivElement>(null)
-  const [tool, setTool] = useState<Tool>('pen')
+  const [tool, setTool] = useState<Tool | 'laser'>('pen')
   const [color, setColor] = useState(0xff5147)
   const [marks, setMarks] = useState<Mark[]>([])
   const [draft, setDraft] = useState<Mark>()
+  const [persist, setPersist] = useState(true)
   const drawing = useRef<Mark | undefined>(undefined)
   useEffect(() => {
     document.documentElement.classList.add('ink')
@@ -38,10 +40,19 @@ export function RecordInk({ width, height }: { width: number; height: number }) 
     if (event.button !== 0 || !stage.current) return
     event.currentTarget.setPointerCapture(event.pointerId)
     const point = pixel(event, stage.current, width, height)
+    if (tool === 'laser') {
+      void native.recordLaser(point[0], point[1]).catch(() => {})
+      return
+    }
     drawing.current = { tool, color, weight: 3, points: [point, point] }
     setDraft(drawing.current)
   }
   function move(event: ReactPointer<HTMLDivElement>) {
+    if (tool === 'laser' && stage.current) {
+      const point = pixel(event, stage.current, width, height)
+      void native.recordLaser(point[0], point[1]).catch(() => {})
+      return
+    }
     const current = drawing.current
     if (!current || !stage.current) return
     const point = pixel(event, stage.current, width, height)
@@ -102,6 +113,18 @@ export function RecordInk({ width, height }: { width: number; height: number }) 
             onClick={() => setColor(value)}
           />
         ))}
+        <button
+          type="button"
+          aria-pressed={persist}
+          title={t('持久标注', 'Keep marks')}
+          onClick={() => {
+            const next = !persist
+            setPersist(next)
+            void native.recordInkPersist(next).catch(() => {})
+          }}
+        >
+          {persist ? t('持久', 'Keep') : t('临时', 'Fade')}
+        </button>
         <button type="button" title={t('撤销', 'Undo')} onClick={() => void publish(marks.slice(0, -1))}>
           {t('撤销', 'Undo')}
         </button>

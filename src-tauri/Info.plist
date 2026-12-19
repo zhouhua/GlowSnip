@@ -4,5 +4,9 @@
 <dict>
   <key>CFBundleLocalizations</key>
   <array><string>en</string><string>zh-Hans</string></array>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>GlowSnip records microphone audio only when you turn the microphone on for a recording.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>GlowSnip records system audio only when you turn system sound on for a recording.</string>
 </dict>
 </plist>

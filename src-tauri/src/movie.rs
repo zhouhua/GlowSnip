@@ -100,7 +100,13 @@ enum LiveRaw {
 }
 
 impl Movie {
-    pub fn create(path: &Path, width: u32, height: u32, kind: Kind) -> Result<Self> {
+    pub fn create_audio(
+        path: &Path,
+        width: u32,
+        height: u32,
+        kind: Kind,
+        audio: bool,
+    ) -> Result<Self> {
         if kind == Kind::Gif {
             return Ok(Self {
                 path: path.to_path_buf(),
@@ -112,7 +118,7 @@ impl Movie {
         {
             let text =
                 std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|_| "record")?;
-            let raw = unsafe { gs_movie_open(text.as_ptr(), width as i32, height as i32) };
+            let raw = unsafe { gs_movie_open(text.as_ptr(), width as i32, height as i32, audio) };
             if raw.is_null() {
                 return Err("record");
             }
@@ -126,13 +132,13 @@ impl Movie {
         {
             Ok(Self {
                 path: path.to_path_buf(),
-                raw: MovieRaw::Win(WinMovie::create(path, width, height)?),
+                raw: MovieRaw::Win(WinMovie::create(path, width, height, audio)?),
                 done: false,
             })
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
-            let _ = (path, width, height);
+            let _ = (path, width, height, audio);
             Err("record")
         }
     }
@@ -150,6 +156,29 @@ impl Movie {
                 let _ = (rgba, pts_ms);
                 Err("record")
             }
+        }
+    }
+
+    pub fn push_pcm(&mut self, pcm: &[i16], pts_ms: u64) -> Result<()> {
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        match &mut self.raw {
+            MovieRaw::Gif(_) => Ok(()),
+            #[cfg(target_os = "macos")]
+            MovieRaw::Mac(raw) => {
+                if unsafe {
+                    gs_movie_pcm(*raw, pcm.as_ptr(), (pcm.len() / 2) as u32, pts_ms as i64)
+                } {
+                    Ok(())
+                } else {
+                    Err("record")
+                }
+            }
+            #[cfg(windows)]
+            MovieRaw::Win(movie) => movie.push_pcm(pcm, pts_ms),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            MovieRaw::None => Err("record"),
         }
     }
 
@@ -329,8 +358,15 @@ extern "C" {
         path: *const std::ffi::c_char,
         width: i32,
         height: i32,
+        audio: bool,
     ) -> *mut std::ffi::c_void;
     fn gs_movie_frame(handle: *mut std::ffi::c_void, rgba: *const u8, pts_ms: i64) -> bool;
+    fn gs_movie_pcm(
+        handle: *mut std::ffi::c_void,
+        pcm: *const i16,
+        frames: u32,
+        pts_ms: i64,
+    ) -> bool;
     fn gs_movie_finish(handle: *mut std::ffi::c_void) -> bool;
     fn gs_screen_ok() -> bool;
     fn gs_live_open(
@@ -357,13 +393,14 @@ extern "C" {
 struct WinMovie {
     writer: Option<windows::Win32::Media::MediaFoundation::IMFSinkWriter>,
     stream: u32,
+    audio: Option<u32>,
     width: u32,
     height: u32,
 }
 
 #[cfg(windows)]
 impl WinMovie {
-    fn create(path: &Path, width: u32, height: u32) -> Result<Self> {
+    fn create(path: &Path, width: u32, height: u32, audio: bool) -> Result<Self> {
         use windows::core::HSTRING;
         use windows::Win32::Media::MediaFoundation::*;
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -414,10 +451,60 @@ impl WinMovie {
             writer
                 .SetInputMediaType(stream, &input, None)
                 .map_err(|_| "record")?;
+            let mut sound = None;
+            if audio {
+                let output = MFCreateMediaType().map_err(|_| "record")?;
+                output
+                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+                    .map_err(|_| "record")?;
+                output
+                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
+                    .map_err(|_| "record")?;
+                output
+                    .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+                    .map_err(|_| "record")?;
+                output
+                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)
+                    .map_err(|_| "record")?;
+                output
+                    .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)
+                    .map_err(|_| "record")?;
+                output
+                    .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)
+                    .map_err(|_| "record")?;
+                let track = writer.AddStream(&output).map_err(|_| "record")?;
+                let input = MFCreateMediaType().map_err(|_| "record")?;
+                input
+                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+                    .map_err(|_| "record")?;
+                input
+                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
+                    .map_err(|_| "record")?;
+                input
+                    .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+                    .map_err(|_| "record")?;
+                input
+                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)
+                    .map_err(|_| "record")?;
+                input
+                    .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)
+                    .map_err(|_| "record")?;
+                input
+                    .SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)
+                    .map_err(|_| "record")?;
+                input
+                    .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48_000 * 4)
+                    .map_err(|_| "record")?;
+                writer
+                    .SetInputMediaType(track, &input, None)
+                    .map_err(|_| "record")?;
+                sound = Some(track);
+            }
             writer.BeginWriting().map_err(|_| "record")?;
             Ok(Self {
                 writer: Some(writer),
                 stream,
+                audio: sound,
                 width,
                 height,
             })
@@ -465,6 +552,41 @@ impl WinMovie {
                 .map_err(|_| "record")?;
         }
         Ok(true)
+    }
+
+    fn push_pcm(&mut self, pcm: &[i16], pts_ms: u64) -> Result<()> {
+        use windows::Win32::Media::MediaFoundation::*;
+        let Some(writer) = &self.writer else {
+            return Err("record");
+        };
+        let Some(track) = self.audio else {
+            return Ok(());
+        };
+        if pcm.len() < 2 {
+            return Ok(());
+        }
+        let bytes = pcm.len() * 2;
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(bytes as u32).map_err(|_| "record")?;
+            let mut data = std::ptr::null_mut();
+            buffer.Lock(&mut data, None, None).map_err(|_| "record")?;
+            std::ptr::copy_nonoverlapping(pcm.as_ptr().cast::<u8>(), data, bytes);
+            buffer.Unlock().map_err(|_| "record")?;
+            buffer
+                .SetCurrentLength(bytes as u32)
+                .map_err(|_| "record")?;
+            let sample = MFCreateSample().map_err(|_| "record")?;
+            sample.AddBuffer(&buffer).map_err(|_| "record")?;
+            sample
+                .SetSampleTime((pts_ms as i64).saturating_mul(10_000))
+                .map_err(|_| "record")?;
+            let frames = (pcm.len() / 2) as i64;
+            sample
+                .SetSampleDuration(frames.saturating_mul(10_000_000) / 48_000)
+                .map_err(|_| "record")?;
+            writer.WriteSample(track, &sample).map_err(|_| "record")?;
+        }
+        Ok(())
     }
 
     fn finish(mut self) -> Result<()> {
@@ -579,7 +701,7 @@ fn win_chrome(window: &tauri::WebviewWindow, on: bool) -> Result<()> {
                 y: rect.top + 20,
             };
             if GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &mut info) != 0 {
-                let width = 460;
+                let width = 560;
                 let height = 72;
                 let x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - width) / 2;
                 let y = info.rcWork.bottom - height - 28;
@@ -609,7 +731,7 @@ mod tests {
     fn encoder_writes_an_mp4_without_a_screen() {
         let path = std::env::temp_dir().join(format!("glowsnip-movie-{}.mp4", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut movie = Movie::create(&path, 16, 16, Kind::Mp4).unwrap();
+        let mut movie = Movie::create_audio(&path, 16, 16, Kind::Mp4, false).unwrap();
         let red = [220u8, 30, 40, 255].repeat(16 * 16);
         let blue = [30u8, 50, 210, 255].repeat(16 * 16);
         assert!(movie.push(&red, 0).unwrap());
@@ -630,7 +752,7 @@ mod gif_tests {
     fn gif_writes_frames_without_a_screen() {
         let path = std::env::temp_dir().join(format!("glowsnip-movie-{}.gif", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut movie = Movie::create(&path, 16, 16, Kind::Gif).unwrap();
+        let mut movie = Movie::create_audio(&path, 16, 16, Kind::Gif, false).unwrap();
         let red = [220u8, 30, 40, 255].repeat(16 * 16);
         let blue = [30u8, 50, 210, 255].repeat(16 * 16);
         assert!(movie.push(&red, 0).unwrap());

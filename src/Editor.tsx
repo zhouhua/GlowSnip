@@ -162,6 +162,8 @@ type RecordPrefs = {
   keys: boolean
   inset: boolean
   preview: boolean
+  system: boolean
+  mic: boolean
 }
 
 function recordPrefs(): RecordPrefs {
@@ -177,6 +179,8 @@ function recordPrefs(): RecordPrefs {
     keys: false,
     inset: false,
     preview: true,
+    system: true,
+    mic: false,
   }
   try {
     const raw = globalThis.localStorage?.getItem('glowsnip.record')
@@ -199,6 +203,8 @@ function recordPrefs(): RecordPrefs {
       keys: parsed.keys === true,
       inset: parsed.inset === true,
       preview: parsed.preview !== false,
+      system: parsed.system !== false,
+      mic: parsed.mic === true,
     }
   } catch {
     return fallback
@@ -388,6 +394,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         prefs.trail,
         prefs.keys,
         prefs.inset,
+        prefs.format === 'mp4' && prefs.system,
+        prefs.format === 'mp4' && prefs.mic,
       )
       if (token !== recToken.current) {
         await native.recordCancel().catch(() => {})
@@ -1611,6 +1619,19 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
         <button type="button" aria-pressed={inkOn} onClick={() => void toggleInk()}>
           {inkOn ? t('结束标注', 'Done') : t('标注', 'Annotate')}
         </button>
+        {prefs.format === 'mp4' && (
+          <button
+            type="button"
+            aria-pressed={prefs.mic}
+            onClick={() => {
+              const next = !prefs.mic
+              setPrefs({ ...prefs, mic: next })
+              void native.recordMic(next).catch((e) => setError(errorText(e)))
+            }}
+          >
+            {prefs.mic ? t('麦克风开', 'Mic on') : t('麦克风关', 'Mic off')}
+          </button>
+        )}
         <button type="button" onClick={() => void stopRecord()}>
           {t('停止', 'Stop')}
         </button>
@@ -2261,6 +2282,26 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
             />
             {t('保存后预览', 'Preview after save')}
           </label>
+          {prefs.format === 'mp4' && (
+            <>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={prefs.system}
+                  onChange={(e) => setPrefs({ ...prefs, system: e.target.checked })}
+                />
+                {t('系统声音', 'System sound')}
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={prefs.mic}
+                  onChange={(e) => setPrefs({ ...prefs, mic: e.target.checked })}
+                />
+                {t('麦克风', 'Microphone')}
+              </label>
+            </>
+          )}
           <label>
             {t('跟随放大', 'Follow zoom')}
             <select

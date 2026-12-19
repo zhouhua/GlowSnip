@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { formulas } from './ocrFormula'
 import { findTokens, mergeBreaks, mergeLines, toMarkdown } from './ocrText'
 import { tableGrid, toCsv } from './ocrTable'
 import type { OcrLine } from './native'
@@ -36,6 +37,7 @@ export function OcrSheet({
   const textRef = useRef(text)
   textRef.current = text
   const tokens = findTokens(text)
+  const latex = formulas(text)
   useEffect(() => {
     const node = area.current
     if (line == null || !node) return
@@ -112,6 +114,9 @@ export function OcrSheet({
         </button>
         {table && (
           <button onClick={() => copy(toCsv(table))}>{t('复制表格', 'Copy table')}</button>
+        )}
+        {latex.length > 0 && (
+          <button onClick={() => copy(latex.join('\n'))}>{t('复制 LaTeX', 'Copy LaTeX')}</button>
         )}
         {table && saveTable && (
           <button onClick={() => saveTable(table)}>{t('保存 Excel', 'Save Excel')}</button>

@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <os/lock.h>
@@ -9,6 +10,7 @@
 @interface GsMovie : NSObject
 @property(nonatomic, strong) AVAssetWriter *writer;
 @property(nonatomic, strong) AVAssetWriterInput *input;
+@property(nonatomic, strong) AVAssetWriterInput *audio;
 @property(nonatomic, strong) AVAssetWriterInputPixelBufferAdaptor *adaptor;
 @property(nonatomic) int32_t width;
 @property(nonatomic) int32_t height;
@@ -31,7 +33,7 @@ static void gs_bgra(uint8_t *dst, size_t stride, const uint8_t *rgba, int32_t wi
     }
 }
 
-void *gs_movie_open(const char *path, int32_t width, int32_t height) {
+void *gs_movie_open(const char *path, int32_t width, int32_t height, bool audio) {
     if (!path || width < 2 || height < 2 || (width & 1) || (height & 1))
         return NULL;
     NSError *error = nil;
@@ -67,9 +69,24 @@ void *gs_movie_open(const char *path, int32_t width, int32_t height) {
     if (![writer canAddInput:input])
         return NULL;
     [writer addInput:input];
+    AVAssetWriterInput *sound = nil;
+    if (audio) {
+        NSDictionary *pcm = @{
+            AVFormatIDKey : @(kAudioFormatMPEG4AAC),
+            AVSampleRateKey : @48000,
+            AVNumberOfChannelsKey : @2,
+            AVEncoderBitRateKey : @128000,
+        };
+        sound = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:pcm];
+        sound.expectsMediaDataInRealTime = YES;
+        if (![writer canAddInput:sound])
+            return NULL;
+        [writer addInput:sound];
+    }
     GsMovie *movie = [GsMovie new];
     movie.writer = writer;
     movie.input = input;
+    movie.audio = sound;
     movie.adaptor = adaptor;
     movie.width = width;
     movie.height = height;
@@ -102,11 +119,61 @@ bool gs_movie_frame(void *handle, const uint8_t *rgba, int64_t pts_ms) {
     return ok;
 }
 
+bool gs_movie_pcm(void *handle, const int16_t *pcm, uint32_t frames, int64_t pts_ms) {
+    GsMovie *movie = (__bridge GsMovie *)handle;
+    if (!movie || !movie.audio || !pcm || !frames)
+        return false;
+    if (!movie.open) {
+        if (![movie.writer startWriting])
+            return false;
+        [movie.writer startSessionAtSourceTime:kCMTimeZero];
+        movie.open = YES;
+    }
+    if (!movie.audio.readyForMoreMediaData)
+        return true;
+    AudioStreamBasicDescription asbd = {0};
+    asbd.mSampleRate = 48000;
+    asbd.mFormatID = kAudioFormatLinearPCM;
+    asbd.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+    asbd.mBytesPerPacket = 4;
+    asbd.mFramesPerPacket = 1;
+    asbd.mBytesPerFrame = 4;
+    asbd.mChannelsPerFrame = 2;
+    asbd.mBitsPerChannel = 16;
+    CMAudioFormatDescriptionRef format = NULL;
+    if (CMAudioFormatDescriptionCreate(NULL, &asbd, 0, NULL, 0, NULL, NULL, &format) != noErr)
+        return false;
+    CMBlockBufferRef block = NULL;
+    size_t bytes = (size_t)frames * 4;
+    if (CMBlockBufferCreateWithMemoryBlock(NULL, NULL, bytes, NULL, NULL, 0, bytes, 0, &block) != noErr) {
+        CFRelease(format);
+        return false;
+    }
+    CMBlockBufferReplaceDataBytes(pcm, block, 0, bytes);
+    CMSampleBufferRef sample = NULL;
+    CMSampleTimingInfo timing = {
+        .duration = CMTimeMake(1, 48000),
+        .presentationTimeStamp = CMTimeMake(pts_ms < 0 ? 0 : pts_ms, 1000),
+        .decodeTimeStamp = kCMTimeInvalid,
+    };
+    OSStatus made = CMSampleBufferCreate(NULL, block, true, NULL, NULL, format, frames, 1, &timing, 0,
+                                        NULL, &sample);
+    CFRelease(block);
+    CFRelease(format);
+    if (made != noErr || !sample)
+        return false;
+    BOOL ok = [movie.audio appendSampleBuffer:sample];
+    CFRelease(sample);
+    return ok;
+}
+
 bool gs_movie_finish(void *handle) {
     GsMovie *movie = (__bridge_transfer GsMovie *)handle;
     if (!movie)
         return false;
     [movie.input markAsFinished];
+    if (movie.audio)
+        [movie.audio markAsFinished];
     if (!movie.open)
         return false;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -390,7 +457,7 @@ void gs_record_chrome(void *handle, bool on) {
         window.sharingType = NSWindowSharingNone;
         NSScreen *screen = window.screen ?: NSScreen.mainScreen;
         NSRect vis = screen.visibleFrame;
-        CGFloat width = 460;
+        CGFloat width = 560;
         CGFloat height = 72;
         NSRect bar = NSMakeRect(NSMidX(vis) - width / 2, NSMinY(vis) + 28, width, height);
         [window setFrame:bar display:YES];

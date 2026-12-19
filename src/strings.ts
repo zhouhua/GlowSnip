@@ -94,6 +94,11 @@ export const errorText = (err: unknown) => {
       return t('长图已达到尺寸上限。', 'The long capture reached its size limit.')
     case 'record':
       return t('无法完成本次录制。', 'Cannot finish this recording.')
+    case 'microphone':
+      return t(
+        '请在系统设置的「隐私与安全性 → 麦克风」允许 GlowSnip，才能录制麦克风。',
+        'Allow GlowSnip under System Settings → Privacy & Security → Microphone to record the microphone.',
+      )
     case 'translate':
       return t('翻译没有完成。', 'Translation did not finish.')
     case 'ai':

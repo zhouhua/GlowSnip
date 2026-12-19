@@ -452,6 +452,41 @@ dialog::backdrop {
   background: var(--paper);
   color: var(--ink);
 }
+.welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: #12255266;
+}
+.welcome-card {
+  width: min(420px, calc(100vw - 48px));
+  padding: 28px 28px 22px;
+  border-radius: 16px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+}
+.welcome-card h1 {
+  margin: 12px 0 8px;
+  font-size: 22px;
+}
+.welcome-card p,
+.welcome-card label {
+  color: var(--sub);
+  line-height: 1.6;
+}
+.welcome-card label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0 18px;
+}
+.welcome-glow {
+  height: 8px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #ff6b6b, #ffd93d, #6bcb77, #4d96ff, #9b5de5);
+}
 .record-bar span {
   min-width: 48px;
   font-variant-numeric: tabular-nums;

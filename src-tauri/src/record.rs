@@ -83,6 +83,29 @@ pub fn spotlight(image: &mut image::RgbaImage, cx: i32, cy: i32) {
     }
 }
 
+pub fn laser(image: &mut image::RgbaImage, x: i32, y: i32) {
+    let (width, height) = image.dimensions();
+    for dy in -7..=7 {
+        for dx in -7..=7 {
+            let dist = dx * dx + dy * dy;
+            if dist > 49 {
+                continue;
+            }
+            let px = x + dx;
+            let py = y + dy;
+            if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                continue;
+            }
+            let pixel = image.get_pixel_mut(px as u32, py as u32);
+            let a = if dist <= 9 { 220 } else { 90 };
+            pixel[0] = ((255 * a + u32::from(pixel[0]) * (255 - a)) / 255) as u8;
+            pixel[1] = ((70 * a + u32::from(pixel[1]) * (255 - a)) / 255) as u8;
+            pixel[2] = ((70 * a + u32::from(pixel[2]) * (255 - a)) / 255) as u8;
+            pixel[3] = 255;
+        }
+    }
+}
+
 pub fn trail(image: &mut image::RgbaImage, points: &[(i32, i32)]) {
     let (width, height) = image.dimensions();
     let n = points.len().max(1);
@@ -682,5 +705,9 @@ mod tests {
             image::RgbaImage::from_fn(120, 120, |x, y| image::Rgba([x as u8, y as u8, 40, 255]));
         inset(&mut inset_image, 20, 20, 2.0);
         assert_ne!(inset_image.get_pixel(90, 30).0, [90, 30, 40, 255]);
+        let mut laser_image = image::RgbaImage::from_pixel(24, 24, image::Rgba([10, 10, 10, 255]));
+        laser(&mut laser_image, 12, 12);
+        assert_ne!(laser_image.get_pixel(12, 12).0, [10, 10, 10, 255]);
+        assert_eq!(laser_image.get_pixel(0, 0).0, [10, 10, 10, 255]);
     }
 }

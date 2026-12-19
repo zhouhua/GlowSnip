@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod ai;
 mod annotation;
+mod audio;
+mod ax;
 mod autostart;
 mod barcode;
 mod color;
@@ -93,6 +95,9 @@ struct RecJob {
     done: std::sync::mpsc::Receiver<Result<std::path::PathBuf>>,
     thread: Option<std::thread::JoinHandle<()>>,
     ink: std::sync::Arc<Mutex<Vec<session::Mark>>>,
+    born: std::sync::Arc<Mutex<Vec<u64>>>,
+    persist: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    laser: std::sync::Arc<Mutex<Option<(u32, u32, u64)>>>,
 }
 enum RecCmd {
     Arm,
@@ -100,6 +105,7 @@ enum RecCmd {
     Resume,
     Stop,
     Cancel,
+    Mic(bool),
 }
 fn home(w: &WebviewWindow) -> Result<()> {
     if w.label() == "main" {
@@ -139,7 +145,15 @@ fn launch(app: &AppHandle, source: Source, glow: bool, picker: bool) -> Result<(
         .map(|cap| {
             let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
             let (width, height) = cap.image.dimensions();
-            let contents = layout::regions(&cap.image);
+            let mut contents = layout::regions(&cap.image);
+            #[cfg(target_os = "macos")]
+            {
+                contents = ax::merge(contents, ax::regions(cap.display, (0, 0), width, height));
+            }
+            #[cfg(windows)]
+            {
+                contents = ax::merge(contents, ax::regions(0, cap.origin, width, height));
+            }
             let meta = Meta {
                 id,
                 width,
@@ -1660,7 +1674,25 @@ fn record_worker(
         }
     };
     let _ = opened.send(Ok(()));
-    let mut film = match movie::Movie::create(&spec.path, spec.region.w, spec.region.h, spec.kind) {
+    let want_audio = spec.kind == movie::Kind::Mp4 && (spec.system || spec.mic);
+    let mut sound = if want_audio {
+        match audio::Capture::open(spec.system, spec.mic) {
+            Ok(sound) => Some(sound),
+            Err(err) => {
+                let _ = opened.send(Err(err));
+                return fail(&ready, &mut announced, err);
+            }
+        }
+    } else {
+        None
+    };
+    let mut film = match movie::Movie::create_audio(
+        &spec.path,
+        spec.region.w,
+        spec.region.h,
+        spec.kind,
+        want_audio,
+    ) {
         Ok(film) => film,
         Err(err) => return fail(&ready, &mut announced, err),
     };
@@ -1706,6 +1738,11 @@ fn record_worker(
         if matches!(message, Ok(RecCmd::Resume)) {
             clock.resume(now);
         }
+        if let Ok(RecCmd::Mic(on)) = message {
+            if let Some(sound) = sound.as_mut() {
+                sound.set_mic(on);
+            }
+        }
         let limit = if spec.kind == movie::Kind::Gif {
             record::GIF_MAX_MS
         } else {
@@ -1740,8 +1777,10 @@ fn record_worker(
             continue;
         }
         let live_ink = spec.ink.lock().map(|marks| !marks.is_empty()).unwrap_or(false);
+        let live_laser = spec.laser.lock().map(|p| p.is_some()).unwrap_or(false);
         if !spec.marks.is_empty()
             || live_ink
+            || live_laser
             || spec.clicks
             || spec.zoom > 1.0
             || spec.spotlight
@@ -1756,8 +1795,46 @@ fn record_worker(
                     redaction::flatten(&mut image, spec.region, &spec.marks);
                 }
                 if let Ok(live) = spec.ink.lock() {
-                    if !live.is_empty() {
-                        let _ = session::paint_ink(&mut image, &live);
+                    let born = spec.born.lock().ok();
+                    let persist = spec.persist.load(std::sync::atomic::Ordering::SeqCst);
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let kept: Vec<session::Mark> = live
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, mark)| {
+                            if persist {
+                                return true;
+                            }
+                            let age = born
+                                .as_ref()
+                                .and_then(|times| times.get(*i).copied())
+                                .map(|at| now_ms.saturating_sub(at))
+                                .unwrap_or(0);
+                            let limit = if mark.tool == session::Tool::Pen {
+                                3000
+                            } else {
+                                5000
+                            };
+                            age <= limit
+                        })
+                        .map(|(_, mark)| mark.clone())
+                        .collect();
+                    if !kept.is_empty() {
+                        let _ = session::paint_ink(&mut image, &kept);
+                    }
+                }
+                if let Ok(laser) = spec.laser.lock() {
+                    if let Some((x, y, at)) = *laser {
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        if now_ms.saturating_sub(at) <= 180 {
+                            record::laser(&mut image, x as i32, y as i32);
+                        }
                     }
                 }
                 let pointer = record::pointer(spec.display, spec.origin, spec.region);
@@ -1823,6 +1900,10 @@ fn record_worker(
         match film.push(&buffer, clock.elapsed()) {
             Ok(true) => {
                 frames += 1;
+                if let Some(sound) = sound.as_mut() {
+                    let pcm = sound.pull(audio::frames_for_ms(1000 / u64::from(record::FPS)));
+                    let _ = film.push_pcm(&pcm, clock.elapsed());
+                }
                 if !announced {
                     announced = true;
                     let _ = ready.send(Ok(()));
@@ -1851,8 +1932,13 @@ struct RecSpec {
     trail: bool,
     keys: bool,
     inset: bool,
+    system: bool,
+    mic: bool,
     kind: movie::Kind,
     ink: std::sync::Arc<Mutex<Vec<session::Mark>>>,
+    born: std::sync::Arc<Mutex<Vec<u64>>>,
+    persist: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    laser: std::sync::Arc<Mutex<Option<(u32, u32, u64)>>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1865,6 +1951,8 @@ struct RecordStart {
     trail: Option<bool>,
     keys: Option<bool>,
     inset: Option<bool>,
+    system: Option<bool>,
+    mic: Option<bool>,
 }
 
 #[tauri::command]
@@ -1883,8 +1971,13 @@ fn record_start(
     let trail = opts.trail.unwrap_or(false);
     let keys = opts.keys.unwrap_or(false);
     let inset = opts.inset.unwrap_or(false);
+    let system = opts.system.unwrap_or(true) && format == "mp4";
+    let mic = opts.mic.unwrap_or(false) && format == "mp4";
     if cfg!(feature = "smoke-test") {
         return Err("denied");
+    }
+    if mic && !audio::request_mic()? {
+        return Err("microphone");
     }
     if state.recording.lock().map_err(|_| "record")?.is_some() {
         return Err("busy");
@@ -1943,11 +2036,19 @@ fn record_start(
         trail,
         keys,
         inset,
+        system,
+        mic,
         kind,
         ink: std::sync::Arc::new(Mutex::new(Vec::new())),
+        born: std::sync::Arc::new(Mutex::new(Vec::new())),
+        persist: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        laser: std::sync::Arc::new(Mutex::new(None)),
     };
     *state.ink_size.lock().map_err(|_| "record")? = (region.w, region.h);
     let ink = spec.ink.clone();
+    let born = spec.born.clone();
+    let persist = spec.persist.clone();
+    let laser = spec.laser.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let (opened_tx, opened_rx) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -1983,6 +2084,9 @@ fn record_start(
                 done: done_rx,
                 thread: Some(thread),
                 ink,
+                born,
+                persist,
+                laser,
             });
             Ok(path.to_string_lossy().into_owned())
         }
@@ -2158,9 +2262,65 @@ fn record_ink(
         return Err("invalid");
     }
     let job = state.recording.lock().map_err(|_| "record")?;
-    let ink = &job.as_ref().ok_or("record")?.ink;
-    *ink.lock().map_err(|_| "record")? = marks;
+    let job = job.as_ref().ok_or("record")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut ink = job.ink.lock().map_err(|_| "record")?;
+    let mut born = job.born.lock().map_err(|_| "record")?;
+    let next_born = marks
+        .iter()
+        .enumerate()
+        .map(|(i, mark)| {
+            if ink.get(i) == Some(mark) {
+                born.get(i).copied().unwrap_or(now)
+            } else {
+                now
+            }
+        })
+        .collect();
+    *ink = marks;
+    *born = next_born;
     Ok(())
+}
+
+#[tauri::command]
+fn record_ink_persist(window: WebviewWindow, persist: bool, state: State<Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    ink_window(&window)?;
+    let job = state.recording.lock().map_err(|_| "record")?;
+    job.as_ref()
+        .ok_or("record")?
+        .persist
+        .store(persist, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn record_laser(window: WebviewWindow, x: u32, y: u32, state: State<Desktop>) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    ink_window(&window)?;
+    let (width, height) = *state.ink_size.lock().map_err(|_| "record")?;
+    if x > width || y > height {
+        return Err("invalid");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let job = state.recording.lock().map_err(|_| "record")?;
+    *job.as_ref().ok_or("record")?.laser.lock().map_err(|_| "record")? = Some((x, y, now));
+    Ok(())
+}
+
+#[tauri::command]
+fn record_mic(on: bool, state: State<Desktop>) -> Result<()> {
+    record_send(&state, RecCmd::Mic(on))
 }
 
 #[tauri::command]
@@ -2565,6 +2725,9 @@ fn main() {
             record_ink_open,
             record_ink_close,
             record_ink,
+            record_ink_persist,
+            record_laser,
+            record_mic,
             extra_hotkey,
             output_size,
             hotkey,
