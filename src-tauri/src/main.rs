@@ -347,6 +347,7 @@ async fn export(
     id: u64,
     revision: u64,
     save: bool,
+    quick: bool,
     output: Option<output::Output>,
     state: State<'_, Desktop>,
 ) -> Result<()> {
@@ -365,7 +366,7 @@ async fn export(
         return smoke::verify(&window, id, &state, out);
     }
     if save {
-        let dest = output::choose_path(&window, settings.format).await?;
+        let dest = output::destination(&window, settings.format, quick).await?;
         let bytes = output::encode(&out, settings)?;
         state.access(window.label(), id, |a| {
             if a.data.edit.revision != revision {

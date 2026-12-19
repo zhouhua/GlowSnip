@@ -72,7 +72,7 @@ export type PinCommand =
         | 'edit'
         | 'discard'
     }
-  | { op: 'copy' | 'save'; output?: Output }
+  | { op: 'copy' | 'save'; output?: Output; quick?: boolean }
   | { op: 'drag'; shift: boolean }
   | { op: 'alpha'; value: number }
   | { op: 'zoom'; value: number; x: number; y: number }
@@ -129,8 +129,8 @@ export const native = {
   pinPreview: (key: number) => invoke<ArrayBuffer>('pin_preview', { key }),
   pinControl: (key: number, action: PinControl) => invoke<void>('pin_control', { key, action }),
   importImage: (data: ArrayBuffer) => invoke<{ id: number; edit: Edit }>('import_image', data),
-  draftOutput: (id: number, revision: number, save: boolean, output?: Output) =>
-    invoke<void>('draft_output', { id, revision, save, output }),
+  draftOutput: (id: number, revision: number, save: boolean, output?: Output, quick = false) =>
+    invoke<void>('draft_output', { id, revision, save, quick, output }),
   outputSize: (source: 'capture' | 'draft' | 'pin', id: number, revision: number, output: Output) =>
     invoke<number>('output_size', { source, id, revision, output }),
   exportMany: (ids: number[]) =>
@@ -173,7 +173,7 @@ export const native = {
   reveal: (id: number) => invoke<void>('reveal', { id }),
   edit: (id: number, revision: number, action: Action) =>
     invoke<Edit>('edit', { id, revision, action }),
-  export: (id: number, revision: number, save: boolean, output?: Output) =>
-    invoke<void>('export', { id, revision, save, output }),
+  export: (id: number, revision: number, save: boolean, output?: Output, quick = false) =>
+    invoke<void>('export', { id, revision, save, quick, output }),
   cancel: (id: number) => invoke<void>('cancel', { id }),
 }

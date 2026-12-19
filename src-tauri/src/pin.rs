@@ -384,6 +384,8 @@ pub enum Command {
     Save {
         #[serde(default)]
         output: crate::output::Output,
+        #[serde(default)]
+        quick: bool,
     },
     Edit,
     Discard,
@@ -411,12 +413,13 @@ async fn deliver_pin(
     id: u64,
     save: bool,
     output: crate::output::Output,
+    quick: bool,
 ) -> Result<()> {
     let (revision, image) = pins.access(window.label(), id, |p| {
         Ok((p.doc.edit.revision, p.doc.render(p.doc.edit.revision)?))
     })?;
     if save {
-        let dest = crate::output::choose_path(window, output.format).await?;
+        let dest = crate::output::destination(window, output.format, quick).await?;
         let bytes = crate::output::encode(&image, output)?;
         pins.access(window.label(), id, |p| {
             if p.doc.edit.revision != revision || p.draft.is_some() {
@@ -673,13 +676,13 @@ async fn run_command(
             if cfg!(feature = "smoke-test") {
                 return Err("denied");
             }
-            deliver_pin(&window, &pins, id, false, output).await?;
+            deliver_pin(&window, &pins, id, false, output, false).await?;
         }
-        Save { output } => {
+        Save { output, quick } => {
             if cfg!(feature = "smoke-test") {
                 return Err("denied");
             }
-            deliver_pin(&window, &pins, id, true, output).await?;
+            deliver_pin(&window, &pins, id, true, output, quick).await?;
         }
         _ => return Err("invalid"),
     }

@@ -228,6 +228,90 @@ pub fn remember(app: &AppHandle, file: &Path) {
     let _ = std::fs::write(path, dir.to_string_lossy().as_bytes());
 }
 
+pub fn local_stamp() -> String {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Tm {
+            sec: i32,
+            min: i32,
+            hour: i32,
+            mday: i32,
+            mon: i32,
+            year: i32,
+            wday: i32,
+            yday: i32,
+            isdst: i32,
+            gmtoff: i64,
+            zone: *const i8,
+        }
+        extern "C" {
+            fn time(tloc: *mut i64) -> i64;
+            fn localtime_r(clock: *const i64, result: *mut Tm) -> *mut Tm;
+        }
+        unsafe {
+            let secs = time(std::ptr::null_mut());
+            let mut tm = std::mem::zeroed::<Tm>();
+            if localtime_r(&secs, &mut tm).is_null() {
+                return secs.to_string();
+            }
+            format!(
+                "{:04}{:02}{:02}-{:02}{:02}{:02}",
+                tm.year + 1900,
+                tm.mon + 1,
+                tm.mday,
+                tm.hour,
+                tm.min,
+                tm.sec
+            )
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut time = unsafe { std::mem::zeroed::<SYSTEMTIME>() };
+        unsafe { GetLocalTime(&mut time) };
+        format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
+            time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond
+        )
+    }
+}
+
+/// A new file in `dir`. The same second gets a numeric suffix instead of replacing a file.
+pub fn unused_file(dir: &Path, stem: &str, extension: &str) -> PathBuf {
+    let plain = dir.join(format!("{stem}.{extension}"));
+    if !plain.exists() {
+        return plain;
+    }
+    let mut n = 2u32;
+    loop {
+        let path = dir.join(format!("{stem}-{n}.{extension}"));
+        if !path.exists() || n == 999 {
+            return path;
+        }
+        n += 1;
+    }
+}
+
+pub async fn destination(
+    window: &tauri::WebviewWindow,
+    format: Format,
+    quick: bool,
+) -> Result<std::path::PathBuf> {
+    if quick {
+        if let Some(dir) = remembered(window.app_handle()) {
+            return Ok(unused_file(
+                &dir,
+                &format!("GlowSnip-{}", local_stamp()),
+                format.extension(),
+            ));
+        }
+    }
+    choose_path(window, format).await
+}
+
 pub async fn choose_path(
     window: &tauri::WebviewWindow,
     format: Format,
@@ -330,5 +414,22 @@ mod tests {
         small.quality = 40;
         small.format = Format::Jpeg;
         assert_eq!(encode(&image, small), Err("output"));
+    }
+
+    #[test]
+    fn quick_names_stay_in_the_remembered_directory_and_do_not_replace_files() {
+        let stamp = local_stamp();
+        assert_eq!(stamp.len(), 15);
+        assert_eq!(stamp.as_bytes()[8], b'-');
+        let dir = std::env::temp_dir().join(format!("glowsnip-quick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = unused_file(&dir, "GlowSnip-test", "png");
+        std::fs::write(&first, b"png").unwrap();
+        let second = unused_file(&dir, "GlowSnip-test", "png");
+        assert_eq!(first, dir.join("GlowSnip-test.png"));
+        assert_eq!(second, dir.join("GlowSnip-test-2.png"));
+        assert!(first.starts_with(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

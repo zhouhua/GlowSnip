@@ -194,6 +194,7 @@ pub async fn draft_output(
     id: u64,
     revision: u64,
     save: bool,
+    quick: bool,
     output: Option<crate::output::Output>,
 ) -> Result<()> {
     home(&window)?;
@@ -202,7 +203,7 @@ pub async fn draft_output(
     }
     let settings = output.unwrap_or_default();
     let destination = if save {
-        Some(crate::output::choose_path(&window, settings.format).await?)
+        Some(crate::output::destination(&window, settings.format, quick).await?)
     } else {
         None
     };

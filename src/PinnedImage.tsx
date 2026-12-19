@@ -126,7 +126,22 @@ export function PinnedImage({ id }: { id: number }) {
       if ((e.ctrlKey || e.metaKey) && ['s', 'c', 'e'].includes(k)) {
         e.preventDefault()
         if (e.repeat) return
-        if (k === 's') setSheet(true)
+        if (k === 's' && e.shiftKey) {
+          const prefs = readPrefs()
+          void run({
+            op: 'save',
+            quick: true,
+            output: {
+              format: prefs.format,
+              scale: prefs.scale,
+              width: 0,
+              height: 0,
+              quality: prefs.quality,
+              pixelScale: 1,
+            },
+          })
+        }
+        else if (k === 's') setSheet(true)
         else if (k === 'c') void run({ op: 'copy', output: copyOutput() })
         else void run({ op: 'edit' })
       }

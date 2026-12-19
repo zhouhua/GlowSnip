@@ -467,7 +467,13 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     if (writing && !(await finishText())) return
     setSheet(true)
   }
-  async function output(save: boolean, stick = false, copyDraft = false, file?: Output) {
+  async function output(
+    save: boolean,
+    stick = false,
+    copyDraft = false,
+    file?: Output,
+    quick = false,
+  ) {
     if (!data.region || active.current || locked.current) return
     const next = writing ? await finishText() : data
     if (!next) return
@@ -476,11 +482,11 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
     setError('')
     try {
       if (pin?.history && (save || copyDraft)) {
-        await native.draftOutput(id, next.revision, save, choice)
+        await native.draftOutput(id, next.revision, save, choice, quick)
         setNotice(save ? t('已另存', 'Saved') : t('已复制', 'Copied'))
       } else if (pin) await pin.finish(next.revision)
       else if (stick) await native.pin(id, next.revision)
-      else await native.export(id, next.revision, save, choice)
+      else await native.export(id, next.revision, save, choice, quick)
     } catch (e) {
       if (e !== 'dismissed') setError(errorText(e))
     } finally {
@@ -707,7 +713,8 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
           void finishText()
         } else if (cmd && k === 's') {
           e.preventDefault()
-          void beginSave()
+          if (e.shiftKey) void output(true, false, false, delivered(true), true)
+          else void beginSave()
         }
         return
       }
@@ -753,7 +760,9 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
       if (k === 'enter' || (cmd && ['c', 's'].includes(k))) {
         e.preventDefault()
         if (!e.repeat) {
-          if (k === 's' && (!pin || pin.history)) void beginSave()
+          if (k === 's' && e.shiftKey && (!pin || pin.history))
+            void output(true, false, false, delivered(true), true)
+          else if (k === 's' && (!pin || pin.history)) void beginSave()
           else void output(k === 's')
         }
         return
@@ -1049,7 +1058,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               >
                 <Copy />
               </button>
-              <button title={t('另存', 'Save')} onClick={() => void beginSave()}>
+              <button
+                title={t('另存 · ', 'Save · ') + mod + '+S'}
+                onClick={() => void beginSave()}
+              >
                 <Download />
               </button>
             </>
@@ -1064,7 +1076,10 @@ export function Editor({ id, pin }: { id: number; pin?: PinEditor }) {
               >
                 <Pin />
               </button>
-              <button title={t('另存', 'Save')} onClick={() => void beginSave()}>
+              <button
+                title={t('另存 · ', 'Save · ') + mod + '+S'}
+                onClick={() => void beginSave()}
+              >
                 <Download />
               </button>
             </>
