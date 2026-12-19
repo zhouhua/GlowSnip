@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/zhouhua/GlowSnip/releases/download/v0.24.0/GlowSnip-0.24.0-windows-x64.zip",
-      "hash": "REPLACE_AFTER_RELEASE"
+      "hash": "f57051156ca7f8008ff0d643cebdeb61ace7935472940e8fe48498641e231e92"
     }
   },
   "bin": "GlowSnip.exe"
