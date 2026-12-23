@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<defs><linearGradient id="glass" x2="1" y2="1"><stop stop-color="#47dafa"/><stop offset=".46" stop-color="#5268f7"/><stop offset="1" stop-color="#a559fa"/></linearGradient></defs>
-<rect x="44" y="44" width="936" height="936" rx="218" fill="url(#glass)"/>
-<path d="M222 398V289Q222 222 289 222H398M626 222H735Q802 222 802 289V398M802 626V735Q802 802 735 802H626M398 802H289Q222 802 222 735V626" stroke="#fff" stroke-width="66" fill="none" stroke-linecap="round"/>
-<path d="M512 287Q540 484 737 512Q540 540 512 737Q484 540 287 512Q484 484 512 287" fill="#fff"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="glass" x2="1" y2="1"><stop stop-color="#47dafa"/><stop offset=".46" stop-color="#5268f7"/><stop offset="1" stop-color="#a559fa"/></linearGradient></defs><rect width="936" height="936" x="44" y="44" fill="url(#glass)" rx="218"/><path fill="none" stroke="#fff" stroke-linecap="round" stroke-width="66" d="M222 398V289Q222 222 289 222H398M626 222H735Q802 222 802 289V398M802 626V735Q802 802 735 802H626M398 802H289Q222 802 222 735V626"/><path fill="#fff" d="M512 287Q540 484 737 512Q540 540 512 737Q484 540 287 512Q484 484 512 287"/></svg>
