@@ -10,6 +10,7 @@ import { Library } from './Library'
 import { Editor } from './Editor'
 import { PinnedImage } from './PinnedImage'
 import { RecordInk } from './RecordInk'
+import { AccountBox } from './AccountBox'
 
 function Keys({ value }: { value: string }) {
   return value ? (
@@ -359,6 +360,10 @@ function Home() {
               </button>
             </div>
           ))}
+          <div className="pref pref-stack">
+            <span>{t('账号与积分', 'Account and credits')}</span>
+            <AccountBox />
+          </div>
           <div className="pref">
             <span>{t('界面语言', 'Language')}</span>
             <select

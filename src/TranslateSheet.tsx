@@ -1,4 +1,7 @@
+import { useEffect, useState } from 'react'
 import { t } from './strings'
+import { AccountBox, creditsOf, officialUrl, type AccountStatus } from './AccountBox'
+import { native } from './native'
 
 const languages = [
   ['auto', '自动', 'Auto'],
@@ -39,6 +42,9 @@ type Props = {
   saveBitmap: () => void
   pinBitmap: () => void
   close: () => void
+  confirm?: boolean
+  accept?: () => void
+  origin?: string
 }
 
 function Language({
@@ -69,6 +75,16 @@ function Language({
 }
 
 export function TranslateSheet(props: Props) {
+  const [status, setStatus] = useState<AccountStatus>()
+  useEffect(() => {
+    if (!native.available) return
+    void native
+      .accountStatus()
+      .then(setStatus)
+      .catch(() => {})
+  }, [props.confirm])
+  const origin = props.origin || status?.origin || ''
+  const official = officialUrl(props.url, origin)
   return (
     <section
       className="ocr-sheet translate-sheet"
@@ -122,24 +138,52 @@ export function TranslateSheet(props: Props) {
         </button>
       </div>
       <label>
-        {t('翻译服务地址', 'Translation service URL')}
-        <input
-          value={props.url}
-          aria-label={t('翻译服务地址', 'Translation service URL')}
-          placeholder="https://"
-          onChange={(e) => props.setUrl(e.target.value)}
-        />
+        {t('服务来源', 'Service')}
+        <select
+          aria-label={t('服务来源', 'Service')}
+          value={official ? 'official' : 'custom'}
+          onChange={(e) => {
+            if (e.target.value === 'official' && origin) props.setUrl(origin)
+            else if (official) props.setUrl('')
+          }}
+        >
+          <option value="official">{t('官方', 'Official')}</option>
+          <option value="custom">{t('自备服务', 'Your own service')}</option>
+        </select>
       </label>
-      <label>
-        {t('接口密钥', 'API key')}
-        <input
-          type="password"
-          value={props.apiKey}
-          aria-label={t('接口密钥', 'API key')}
-          placeholder={props.keySet ? t('已保存，留空则保持', 'Saved. Leave blank to keep') : ''}
-          onChange={(e) => props.setApiKey(e.target.value)}
-        />
-      </label>
+      {official ? (
+        <>
+          <p>
+            {t(
+              '官方翻译使用账号积分。打开面板不会发送。翻译只发送遮挡后识别出的文字。',
+              'Official translation uses account credits. Opening this panel sends nothing. Translation sends only text read after redaction.',
+            )}
+          </p>
+          <AccountBox compact />
+        </>
+      ) : (
+        <>
+          <label>
+            {t('翻译服务地址', 'Translation service URL')}
+            <input
+              value={props.url}
+              aria-label={t('翻译服务地址', 'Translation service URL')}
+              placeholder="https://"
+              onChange={(e) => props.setUrl(e.target.value)}
+            />
+          </label>
+          <label>
+            {t('接口密钥', 'API key')}
+            <input
+              type="password"
+              value={props.apiKey}
+              aria-label={t('接口密钥', 'API key')}
+              placeholder={props.keySet ? t('已保存，留空则保持', 'Saved. Leave blank to keep') : ''}
+              onChange={(e) => props.setApiKey(e.target.value)}
+            />
+          </label>
+        </>
+      )}
       <div className="translate-langs">
         <Language
           label={t('原文', 'Source')}
@@ -159,6 +203,17 @@ export function TranslateSheet(props: Props) {
           <pre>{props.sourceText}</pre>
           <pre>{props.translated}</pre>
         </div>
+      )}
+      {props.confirm && (
+        <p>
+          {t(
+            `将使用官方翻译发送遮挡后识别出的文字。本次预计消耗 ${status?.translate_cost ?? 0} 积分，当前余额 ${status ? creditsOf(status) : 0}。失败会退回。`,
+            `This will send only text read after redaction to official translation. This request expects ${status?.translate_cost ?? 0} credits. Current balance: ${status ? creditsOf(status) : 0}. Failed requests are refunded.`,
+          )}
+          <button className="primary" onClick={props.accept}>
+            {t('同意并翻译', 'Agree and translate')}
+          </button>
+        </p>
       )}
       <footer>
         <button onClick={props.save}>{t('保存设置', 'Save settings')}</button>

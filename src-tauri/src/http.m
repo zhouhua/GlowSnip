@@ -234,3 +234,85 @@ int gs_http_get(const char *url,
         return 0;
     }
 }
+
+int gs_http_exchange(const char *method,
+                     const char *url,
+                     const char *headers,
+                     const char *body,
+                     gs_cancel_fn cancel,
+                     void *ctx,
+                     char **out,
+                     size_t *out_len,
+                     int *status) {
+    if (!method || !url || !out || !out_len || !status)
+        return -1;
+    *out = NULL;
+    *out_len = 0;
+    *status = 0;
+    @autoreleasepool {
+        NSURL *parsed = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+        if (!parsed)
+            return -1;
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:parsed];
+        request.HTTPMethod = [NSString stringWithUTF8String:method];
+        request.timeoutInterval = 60;
+        if (body) {
+            request.HTTPBody = [NSData dataWithBytes:body length:strlen(body)];
+            [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        }
+        if (headers) {
+            NSString *all = [NSString stringWithUTF8String:headers];
+            for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
+                NSRange split = [line rangeOfString:@":"];
+                if (split.location == NSNotFound)
+                    continue;
+                NSString *name = [[line substringToIndex:split.location]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                NSString *value = [[line substringFromIndex:split.location + 1]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                if (name.length)
+                    [request setValue:value forHTTPHeaderField:name];
+            }
+        }
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForRequest = 60;
+        config.HTTPCookieStorage = nil;
+        GsStream *delegate = [GsStream new];
+        delegate.data = [NSMutableData data];
+        delegate.ctx = ctx;
+        delegate.chunk = NULL;
+        delegate.cancel = cancel;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:config
+                                                             delegate:delegate
+                                                        delegateQueue:nil];
+        delegate.task = [session dataTaskWithRequest:request];
+        [delegate.task resume];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:61];
+        while (!delegate.finished && deadline.timeIntervalSinceNow > 0) {
+            if (cancel && cancel(ctx)) {
+                [delegate.task cancel];
+                delegate.failed = YES;
+                break;
+            }
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        }
+        if (!delegate.finished) {
+            [delegate.task cancel];
+            delegate.failed = YES;
+        }
+        [session finishTasksAndInvalidate];
+        *status = (int)delegate.status;
+        if (delegate.failed)
+            return -1;
+        char *copy = malloc(delegate.data.length + 1);
+        if (!copy)
+            return -1;
+        if (delegate.data.length)
+            memcpy(copy, delegate.data.bytes, delegate.data.length);
+        copy[delegate.data.length] = 0;
+        *out = copy;
+        *out_len = delegate.data.length;
+        return 0;
+    }
+}

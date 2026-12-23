@@ -122,6 +122,23 @@ dialog footer,
 .pref-stack small {
   flex: 1 1 100%;
 }
+.account-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.account-box label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.account-box.compact p {
+  margin: 0;
+}
+.account-box small {
+  display: block;
+}
 .pref > svg {
   color: var(--sub);
 }

@@ -1,5 +1,8 @@
+import { useEffect, useState } from 'react'
 import { t } from './strings'
 import { blocks } from './aiMarkdown'
+import { AccountBox, creditsOf, officialUrl, type AccountStatus } from './AccountBox'
+import { native } from './native'
 
 export type AiTurn = { role: 'user' | 'assistant'; text: string }
 
@@ -37,15 +40,18 @@ type Props = {
   copy: (text: string) => void
   accept: () => void
   close: () => void
+  origin?: string
   select: (id: string) => void
   add: () => void
   remove: () => void
 }
 
 const providers = [
+  ['official', '官方', 'Official', ''],
   ['custom', '自定义', 'Custom', ''],
   ['local', '本机服务', 'Local service', 'http://127.0.0.1:11434/v1'],
   ['compat', 'OpenAI 兼容', 'OpenAI compatible', 'https://api.openai.com/v1'],
+  ['bailian', '阿里百炼', 'Alibaba Bailian', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
 ] as const
 
 const presets = [
@@ -75,6 +81,16 @@ function Reply({ text }: { text: string }) {
 }
 
 export function AiSheet(props: Props) {
+  const [status, setStatus] = useState<AccountStatus>()
+  useEffect(() => {
+    if (!native.available) return
+    void native
+      .accountStatus()
+      .then(setStatus)
+      .catch(() => {})
+  }, [props.confirm])
+  const origin = props.origin || status?.origin || ''
+  const official = officialUrl(props.url, origin)
   return (
     <section
       className="ocr-sheet ai-sheet"
@@ -132,11 +148,19 @@ export function AiSheet(props: Props) {
         <select
           aria-label={t('服务商', 'Provider')}
           value={
-            providers.find((item) => item[3] && item[3] === props.url)?.[0] ?? 'custom'
+            official
+              ? 'official'
+              : (providers.find((item) => item[3] && item[3] === props.url)?.[0] ?? 'custom')
           }
           onChange={(e) => {
             const next = providers.find((item) => item[0] === e.target.value)
+            if (next?.[0] === 'official' && origin) {
+              props.setUrl(origin)
+              props.setModel('qwen3-vl-plus')
+              return
+            }
             if (next?.[3]) props.setUrl(next[3])
+            if (next?.[0] === 'bailian') props.setModel('qwen3-vl-plus')
           }}
         >
           {providers.map(([id, zh, en]) => (
@@ -146,33 +170,47 @@ export function AiSheet(props: Props) {
           ))}
         </select>
       </label>
-      <label>
-        {t('服务地址', 'Service URL')}
-        <input
-          value={props.url}
-          aria-label={t('服务地址', 'Service URL')}
-          placeholder="https://"
-          onChange={(e) => props.setUrl(e.target.value)}
-        />
-      </label>
-      <label>
-        {t('模型', 'Model')}
-        <input
-          value={props.model}
-          aria-label={t('模型', 'Model')}
-          onChange={(e) => props.setModel(e.target.value)}
-        />
-      </label>
-      <label>
-        {t('接口密钥', 'API key')}
-        <input
-          type="password"
-          value={props.apiKey}
-          aria-label={t('接口密钥', 'API key')}
-          placeholder={props.keySet ? t('已保存，留空则保持', 'Saved. Leave blank to keep') : ''}
-          onChange={(e) => props.setApiKey(e.target.value)}
-        />
-      </label>
+      {official ? (
+        <>
+          <p>
+            {t(
+              '官方服务由账号积分计费。打开面板不会发送。提问时才会发出当前选区处理后的图片和你的问题。',
+              'Official service is billed with account credits. Opening this panel sends nothing. Asking sends the processed selection image and your question.',
+            )}
+          </p>
+          <AccountBox compact />
+        </>
+      ) : (
+        <>
+          <label>
+            {t('服务地址', 'Service URL')}
+            <input
+              value={props.url}
+              aria-label={t('服务地址', 'Service URL')}
+              placeholder="https://"
+              onChange={(e) => props.setUrl(e.target.value)}
+            />
+          </label>
+          <label>
+            {t('模型', 'Model')}
+            <input
+              value={props.model}
+              aria-label={t('模型', 'Model')}
+              onChange={(e) => props.setModel(e.target.value)}
+            />
+          </label>
+          <label>
+            {t('接口密钥', 'API key')}
+            <input
+              type="password"
+              value={props.apiKey}
+              aria-label={t('接口密钥', 'API key')}
+              placeholder={props.keySet ? t('已保存，留空则保持', 'Saved. Leave blank to keep') : ''}
+              onChange={(e) => props.setApiKey(e.target.value)}
+            />
+          </label>
+        </>
+      )}
       <div className="ai-presets">
         {presets.map(([zh, en]) => (
           <button key={zh} disabled={props.busy} onClick={() => props.ask(t(zh, en))}>
@@ -200,10 +238,15 @@ export function AiSheet(props: Props) {
       </div>
       {props.confirm && (
         <p>
-          {t(
-            '将向 ' + props.host + ' 发送当前选区处理后的图片和你的问题。',
-            'This will send the processed selection image and your question to ' + props.host + '.',
-          )}
+          {official
+            ? t(
+                `将使用官方服务发送当前选区处理后的图片和你的问题。本次预计消耗 ${status?.ask_cost ?? 0} 积分，当前余额 ${status ? creditsOf(status) : 0}。失败会退回。`,
+                `This will send the processed selection image and your question to the official service. This request expects ${status?.ask_cost ?? 0} credits. Current balance: ${status ? creditsOf(status) : 0}. Failed requests are refunded.`,
+              )
+            : t(
+                '将向 ' + props.host + ' 发送当前选区处理后的图片和你的问题。',
+                'This will send the processed selection image and your question to ' + props.host + '.',
+              )}
           <button className="primary" onClick={props.accept}>
             {t('同意并发送', 'Agree and send')}
           </button>

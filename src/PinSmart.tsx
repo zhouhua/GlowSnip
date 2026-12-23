@@ -33,6 +33,8 @@ export function PinSmart({ id, revision, mode, close }: Props) {
   const [translateOut, setTranslateOut] = useState('')
   const [translateRev, setTranslateRev] = useState(-1)
   const [translateBusy, setTranslateBusy] = useState(false)
+  const [translateConfirm, setTranslateConfirm] = useState(false)
+  const [officialOrigin, setOfficialOrigin] = useState('')
   const [bilingual, setBilingual] = useState(false)
   const [aiUrl, setAiUrl] = useState('')
   const [aiModel, setAiModel] = useState('')
@@ -88,6 +90,7 @@ export function PinSmart({ id, revision, mode, close }: Props) {
     void native
       .translateConfig()
       .then((config) => {
+        setOfficialOrigin(config.origin || '')
         setTranslateUrl(config.url)
         setTranslateFrom(config.source || 'auto')
         setTranslateTo(config.target || 'zh')
@@ -105,6 +108,7 @@ export function PinSmart({ id, revision, mode, close }: Props) {
     void native
       .aiConfig()
       .then((config) => {
+        setOfficialOrigin(config.origin || '')
         setAiUrl(config.url)
         setAiModel(config.model)
         setAiKeySet(config.has_key)
@@ -142,6 +146,25 @@ export function PinSmart({ id, revision, mode, close }: Props) {
   async function runTranslate() {
     if (translateBusy) return
     if (translateRev === revision && translateOut) return
+    try {
+      const status = await native.accountStatus()
+      const official = Boolean(status.origin) && (translateUrl === status.origin || translateUrl.startsWith(status.origin + '/'))
+      if (official) {
+        if (!status.logged_in) {
+          setError(errorText('login'))
+          return
+        }
+        if (!localStorage.getItem('glowsnip.translate.official.warned')) {
+          setTranslateConfirm(true)
+          return
+        }
+      }
+    } catch (e) {
+      if (String(e) !== 'denied') {
+        setError(errorText(e))
+        return
+      }
+    }
     setTranslateBusy(true)
     setError('')
     try {
@@ -196,6 +219,7 @@ export function PinSmart({ id, revision, mode, close }: Props) {
   }
   async function applyAiConfig() {
     const config = await native.aiConfig()
+    setOfficialOrigin(config.origin || officialOrigin)
     setAiUrl(config.url)
     setAiModel(config.model)
     setAiKeySet(config.has_key)
@@ -241,7 +265,25 @@ export function PinSmart({ id, revision, mode, close }: Props) {
   async function askAi(prompt: string, regenerate = false) {
     const text = prompt.trim()
     if (aiBusy || !text) return
-    if (!localStorage.getItem('glowsnip.ai.warned')) {
+    try {
+      const status = await native.accountStatus()
+      const official = Boolean(status.origin) && (aiUrl === status.origin || aiUrl.startsWith(status.origin + '/'))
+      if (official && !status.logged_in) {
+        setError(errorText('login'))
+        return
+      }
+      if (official && !localStorage.getItem('glowsnip.ai.official.warned')) {
+        setAiPending({ prompt: text, regenerate })
+        setAiConfirm(true)
+        return
+      }
+    } catch (e) {
+      if (String(e) !== 'denied') {
+        setError(errorText(e))
+        return
+      }
+    }
+    if (!localStorage.getItem('glowsnip.ai.warned') && !localStorage.getItem('glowsnip.ai.official.warned')) {
       setAiPending({ prompt: text, regenerate })
       setAiConfirm(true)
       return
@@ -306,6 +348,7 @@ export function PinSmart({ id, revision, mode, close }: Props) {
       {mode === 'translate' && (
         <TranslateSheet
           url={translateUrl}
+          origin={officialOrigin}
           sourceLang={translateFrom}
           targetLang={translateTo}
           keySet={translateKeySet}
@@ -322,6 +365,7 @@ export function PinSmart({ id, revision, mode, close }: Props) {
               .translateSelect(id)
               .then(() => native.translateConfig())
               .then((config) => {
+                setOfficialOrigin(config.origin || officialOrigin)
                 setTranslateUrl(config.url)
                 setTranslateFrom(config.source || 'auto')
                 setTranslateTo(config.target || 'zh')
@@ -377,11 +421,18 @@ export function PinSmart({ id, revision, mode, close }: Props) {
           saveBitmap={() => void outputTranslate(false)}
           pinBitmap={() => void outputTranslate(true)}
           close={close}
+          confirm={translateConfirm}
+          accept={() => {
+            localStorage.setItem('glowsnip.translate.official.warned', '1')
+            setTranslateConfirm(false)
+            void runTranslate()
+          }}
         />
       )}
       {mode === 'ai' && (
         <AiSheet
           url={aiUrl}
+          origin={officialOrigin}
           model={aiModel}
           keySet={aiKeySet}
           apiKey={aiKey}
@@ -409,6 +460,7 @@ export function PinSmart({ id, revision, mode, close }: Props) {
           copy={(text) => void copyRecognized(text)}
           accept={() => {
             localStorage.setItem('glowsnip.ai.warned', '1')
+            localStorage.setItem('glowsnip.ai.official.warned', '1')
             setAiConfirm(false)
             if (aiPending) void askAi(aiPending.prompt, aiPending.regenerate)
             setAiPending(undefined)

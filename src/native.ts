@@ -244,6 +244,7 @@ export const native = {
       target: string
       has_key: boolean
       active: string
+      origin: string
       profiles: { id: string; name: string; url: string; has_key: boolean }[]
     }>('translate_config'),
   translateSave: (url: string, source: string, target: string, key: string | null) =>
@@ -260,12 +261,57 @@ export const native = {
     text: string,
     pin: boolean,
   ) => invoke<void>('translate_output', { source, id, revision, text, pin }),
+  accountStatus: () =>
+    invoke<{
+      logged_in: boolean
+      email: string
+      origin: string
+      purchased: number
+      daily: number
+      goodwill: number
+      ask_cost: number
+      translate_cost: number
+    }>('account_status'),
+  accountEmail: (email: string) => invoke<void>('account_email', { email }),
+  accountLogin: (email: string, code: string) =>
+    invoke<{
+      logged_in: boolean
+      email: string
+      origin: string
+      purchased: number
+      daily: number
+      goodwill: number
+      ask_cost: number
+      translate_cost: number
+    }>('account_login', { email, code }),
+  accountLogout: () =>
+    invoke<{
+      logged_in: boolean
+      email: string
+      origin: string
+      purchased: number
+      daily: number
+      goodwill: number
+      ask_cost: number
+      translate_cost: number
+    }>('account_logout'),
+  accountCatalog: () =>
+    invoke<{ sku: string; kind: string; price_fen: number; credits: number; months: number }[]>(
+      'account_catalog',
+    ),
+  accountCheckout: (sku: string) => invoke<string>('account_checkout', { sku }),
+  accountLedger: () =>
+    invoke<{
+      entries: { id: string; delta: number; reason: string; app?: string | null; created_at: string }[]
+      orders: { id: string; sku: string; amount_fen: number; status: string; created_at: string }[]
+    }>('account_ledger'),
   aiConfig: () =>
     invoke<{
       url: string
       model: string
       has_key: boolean
       active: string
+      origin: string
       profiles: { id: string; name: string; url: string; model: string; has_key: boolean }[]
     }>('ai_config'),
   aiSave: (url: string, model: string, key: string | null) =>

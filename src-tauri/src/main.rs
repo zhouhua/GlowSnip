@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod account;
 mod ai;
 mod annotation;
 mod audio;
@@ -864,6 +865,7 @@ struct TranslateConfig {
     target: String,
     has_key: bool,
     active: String,
+    origin: String,
     profiles: Vec<TranslateProfileView>,
 }
 
@@ -1029,6 +1031,7 @@ fn translate_config(app: tauri::AppHandle) -> Result<TranslateConfig> {
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
+    ensure_official_translate(&app)?;
     let prefs = load_translate_prefs(&app);
     let keys = load_translate_keys(&app).unwrap_or_default();
     Ok(TranslateConfig {
@@ -1040,6 +1043,7 @@ fn translate_config(app: tauri::AppHandle) -> Result<TranslateConfig> {
         source: prefs.source,
         target: prefs.target,
         active: prefs.active,
+        origin: inkara_origin(&app).unwrap_or_default(),
         profiles: prefs
             .profiles
             .into_iter()
@@ -1064,8 +1068,11 @@ fn translate_save(
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
+    let origin = inkara_origin(&app)?;
     let url = if url.trim().is_empty() {
         String::new()
+    } else if account::official_url(&url, &origin) {
+        origin.clone()
     } else {
         translate::endpoint(&url)?.to_string()
     };
@@ -1223,13 +1230,29 @@ async fn translate_text(
     .map_err(|_| "translate")??;
     translate_alive(&window, &state, &source, id, revision)?;
     let app = window.app_handle().clone();
+    ensure_official_translate(&app)?;
     let prefs = load_translate_prefs(&app);
-    let key = load_translate_key(&app)?;
-    let url = translate::endpoint(&prefs.url)?.to_string();
-    let body = translate::payload(&text, &prefs.source, &prefs.target, &key)?;
-    let translated = tauri::async_runtime::spawn_blocking(move || translate::post(&url, &body))
+    translate::language(&prefs.source, true)?;
+    translate::language(&prefs.target, false)?;
+    let origin = inkara_origin(&app)?;
+    let translated = if account::official_url(&prefs.url, &origin) {
+        let dir = account_dir(&app)?;
+        let source_lang = prefs.source.clone();
+        let target_lang = prefs.target.clone();
+        let text_owned = text.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            account::translate(&dir, &origin, &text_owned, &source_lang, &target_lang)
+        })
         .await
-        .map_err(|_| "translate")??;
+        .map_err(|_| "translate")??
+    } else {
+        let key = load_translate_key(&app)?;
+        let url = translate::endpoint(&prefs.url)?.to_string();
+        let body = translate::payload(&text, &prefs.source, &prefs.target, &key)?;
+        tauri::async_runtime::spawn_blocking(move || translate::post(&url, &body))
+            .await
+            .map_err(|_| "translate")??
+    };
     translate_alive(&window, &state, &source, id, revision)?;
     Ok(TranslateResult {
         source: text,
@@ -1296,6 +1319,7 @@ struct AiConfig {
     model: String,
     has_key: bool,
     active: String,
+    origin: String,
     profiles: Vec<AiProfileView>,
 }
 
@@ -1329,6 +1353,82 @@ fn load_ai_prefs(app: &tauri::AppHandle) -> ai::Prefs {
         return ai::Prefs::default();
     };
     ai::normalize(serde_json::from_str(&text).unwrap_or_default())
+}
+
+fn account_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "storage")?
+        .join("account-v1");
+    std::fs::create_dir_all(&dir).map_err(|_| "storage")?;
+    Ok(dir)
+}
+
+fn inkara_origin(app: &tauri::AppHandle) -> Result<String> {
+    Ok(account::origin_of(&account_dir(app)?))
+}
+
+fn translate_unset(prefs: &TranslatePrefs) -> bool {
+    prefs.url.trim().is_empty() && prefs.profiles.is_empty()
+}
+
+fn official_translate_at(origin: &str) -> TranslatePrefs {
+    let origin = origin.trim().trim_end_matches('/').to_string();
+    TranslatePrefs {
+        url: origin.clone(),
+        source: "auto".into(),
+        target: "zh".into(),
+        active: "official".into(),
+        profiles: vec![TranslateProfile {
+            id: "official".into(),
+            name: "官方".into(),
+            url: origin,
+        }],
+    }
+}
+
+fn ensure_official_translate(app: &tauri::AppHandle) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Ok(());
+    }
+    let origin = inkara_origin(app)?;
+    let prefs = load_translate_prefs(app);
+    if translate_unset(&prefs) {
+        let dir = translate_dir(app)?;
+        std::fs::write(
+            dir.join("translate.json"),
+            serde_json::to_vec(&normalize_translate(official_translate_at(&origin)))
+                .map_err(|_| "storage")?,
+        )
+        .map_err(|_| "storage")?;
+    }
+    Ok(())
+}
+
+fn ensure_official(app: &tauri::AppHandle) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Ok(());
+    }
+    let origin = inkara_origin(app)?;
+    let mut prefs = load_ai_prefs(app);
+    if ai::unset(&prefs) {
+        prefs = ai::official_at(&origin);
+        write_ai_prefs(app, &prefs)?;
+        return Ok(());
+    }
+    let keys = load_ai_keys(app).unwrap_or_default();
+    let active_key = keys
+        .get(&prefs.active)
+        .or_else(|| keys.get("default"))
+        .cloned()
+        .unwrap_or_default();
+    let bailian = prefs.url.contains("dashscope.aliyuncs.com");
+    if prefs.active == "bailian" || (bailian && active_key.is_empty()) {
+        prefs = ai::official_at(&origin);
+        write_ai_prefs(app, &prefs)?;
+    }
+    Ok(())
 }
 
 fn load_ai_keys(app: &tauri::AppHandle) -> Result<std::collections::BTreeMap<String, String>> {
@@ -1382,6 +1482,7 @@ fn ai_config(app: tauri::AppHandle) -> Result<AiConfig> {
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
+    ensure_official(&app)?;
     let prefs = load_ai_prefs(&app);
     let keys = load_ai_keys(&app).unwrap_or_default();
     Ok(AiConfig {
@@ -1392,6 +1493,7 @@ fn ai_config(app: tauri::AppHandle) -> Result<AiConfig> {
         url: prefs.url,
         model: prefs.model,
         active: prefs.active,
+        origin: inkara_origin(&app).unwrap_or_default(),
         profiles: prefs
             .profiles
             .into_iter()
@@ -1411,8 +1513,11 @@ fn ai_save(app: tauri::AppHandle, url: String, model: String, key: Option<String
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
+    let origin = inkara_origin(&app)?;
     let url = if url.trim().is_empty() {
         String::new()
+    } else if account::official_url(&url, &origin) {
+        origin.clone()
     } else {
         ai::chat_url(&url)?;
         translate::endpoint(&url)?.to_string()
@@ -1586,6 +1691,9 @@ async fn ai_ask(window: WebviewWindow, ask: AiAsk, state: State<'_, Desktop>) ->
         (png, turns, meta)
     } else {
         let image = capture_image(&window, &state, &source, id, revision)?;
+        ensure_official(&app)?;
+        let prefs = load_ai_prefs(&app);
+        ai::image_ready(&prefs.url, image.width(), image.height())?;
         let png = ai::encode_image(&image)?;
         if let Some(session) = session {
             let (meta, turns, _) = ai::load(&dir, session)?;
@@ -1620,25 +1728,56 @@ async fn ai_ask(window: WebviewWindow, ask: AiAsk, state: State<'_, Desktop>) ->
     if source != "session" {
         translate_alive(&window, &state, &source, id, revision)?;
     }
+    ensure_official(&app)?;
     let prefs = load_ai_prefs(&app);
+    let origin = inkara_origin(&app)?;
+    let official = account::official_url(&prefs.url, &origin);
     let key = load_ai_key(&app)?;
-    let body = ai::payload(&prefs.model, &turns, &prompt, Some(&png), true)?;
+    let body = if official {
+        String::new()
+    } else {
+        ai::payload(&prefs.model, &turns, &prompt, Some(&png), true)?
+    };
     state
         .ai_cancel
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let url = prefs.url.clone();
     let app_events = app.clone();
+    let ask_prompt = prompt.clone();
+    let ask_turns = turns.clone();
+    let ask_png = png.clone();
     let text = tauri::async_runtime::spawn_blocking(move || {
         let state = app_events.state::<Desktop>();
-        ai::complete(&url, &key, &body, &state.ai_cancel, &mut |delta| {
-            let _ = app_events.emit(
-                "ai-delta",
-                AiDelta {
-                    token,
-                    text: delta.to_string(),
+        if official {
+            let dir = account_dir(&app_events)?;
+            account::ask(
+                &dir,
+                &origin,
+                &ask_turns,
+                &ask_prompt,
+                Some(&ask_png),
+                &state.ai_cancel,
+                &mut |delta| {
+                    let _ = app_events.emit(
+                        "ai-delta",
+                        AiDelta {
+                            token,
+                            text: delta.to_string(),
+                        },
+                    );
                 },
-            );
-        })
+            )
+        } else {
+            ai::complete(&url, &key, &body, &state.ai_cancel, &mut |delta| {
+                let _ = app_events.emit(
+                    "ai-delta",
+                    AiDelta {
+                        token,
+                        text: delta.to_string(),
+                    },
+                );
+            })
+        }
     })
     .await
     .map_err(|_| "ai")??;
@@ -1669,7 +1808,19 @@ async fn ai_test(app: tauri::AppHandle, state: State<'_, Desktop>) -> Result<Str
     if cfg!(feature = "smoke-test") {
         return Err("denied");
     }
+    ensure_official(&app)?;
     let prefs = load_ai_prefs(&app);
+    let origin = inkara_origin(&app)?;
+    if account::official_url(&prefs.url, &origin) {
+        let dir = account_dir(&app)?;
+        let status = tauri::async_runtime::spawn_blocking(move || account::me(&dir, &origin))
+            .await
+            .map_err(|_| "account")??;
+        if !status.logged_in {
+            return Err("login");
+        }
+        return Ok("OK".into());
+    }
     let key = load_ai_key(&app)?;
     let body = ai::payload(&prefs.model, &[], "Reply with OK.", None, false)?;
     state
@@ -1681,6 +1832,87 @@ async fn ai_test(app: tauri::AppHandle, state: State<'_, Desktop>) -> Result<Str
     })
     .await
     .map_err(|_| "ai")?
+}
+
+#[tauri::command]
+async fn account_status(app: tauri::AppHandle) -> Result<account::Status> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dir = account_dir(&app)?;
+    let origin = inkara_origin(&app)?;
+    tauri::async_runtime::spawn_blocking(move || account::me(&dir, &origin))
+        .await
+        .map_err(|_| "account")?
+}
+
+#[tauri::command]
+async fn account_email(app: tauri::AppHandle, email: String) -> Result<()> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let origin = inkara_origin(&app)?;
+    tauri::async_runtime::spawn_blocking(move || account::email_send(&origin, &email))
+        .await
+        .map_err(|_| "account")?
+}
+
+#[tauri::command]
+async fn account_login(app: tauri::AppHandle, email: String, code: String) -> Result<account::Status> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dir = account_dir(&app)?;
+    let origin = inkara_origin(&app)?;
+    tauri::async_runtime::spawn_blocking(move || account::login(&dir, &origin, &email, &code))
+        .await
+        .map_err(|_| "account")?
+}
+
+#[tauri::command]
+fn account_logout(app: tauri::AppHandle) -> Result<account::Status> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dir = account_dir(&app)?;
+    let origin = inkara_origin(&app)?;
+    account::logout(&dir, &origin)
+}
+
+#[tauri::command]
+async fn account_catalog(app: tauri::AppHandle) -> Result<Vec<account::CatalogItem>> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let origin = inkara_origin(&app)?;
+    let (items, _) = tauri::async_runtime::spawn_blocking(move || account::catalog(&origin))
+        .await
+        .map_err(|_| "account")??;
+    Ok(items)
+}
+
+#[tauri::command]
+async fn account_ledger(app: tauri::AppHandle) -> Result<account::Ledger> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dir = account_dir(&app)?;
+    let origin = inkara_origin(&app)?;
+    tauri::async_runtime::spawn_blocking(move || account::ledger(&dir, &origin))
+        .await
+        .map_err(|_| "account")?
+}
+
+#[tauri::command]
+async fn account_checkout(app: tauri::AppHandle, sku: String) -> Result<String> {
+    if cfg!(feature = "smoke-test") {
+        return Err("denied");
+    }
+    let dir = account_dir(&app)?;
+    let origin = inkara_origin(&app)?;
+    tauri::async_runtime::spawn_blocking(move || account::checkout(&dir, &origin, &sku))
+        .await
+        .map_err(|_| "account")?
 }
 
 #[tauri::command]
@@ -3182,6 +3414,13 @@ fn main() {
             translate_remove,
             translate_text,
             translate_output,
+            account_status,
+            account_email,
+            account_login,
+            account_logout,
+            account_catalog,
+            account_ledger,
+            account_checkout,
             ai_config,
             ai_save,
             ai_select,
@@ -3475,6 +3714,17 @@ mod tests {
         assert_eq!(prefs.active, "default");
         assert_eq!(prefs.profiles.len(), 1);
         assert_eq!(prefs.url, "https://translate.example");
+        assert!(!translate_unset(&prefs));
+        assert!(translate_unset(&TranslatePrefs {
+            url: String::new(),
+            source: "auto".into(),
+            target: "zh".into(),
+            active: String::new(),
+            profiles: Vec::new(),
+        }));
+        let official = official_translate_at("https://example.test");
+        assert_eq!(official.active, "official");
+        assert_eq!(official.url, "https://example.test");
     }
 
     #[test]

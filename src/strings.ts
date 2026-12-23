@@ -107,6 +107,24 @@ export const errorText = (err: unknown) => {
       )
     case 'translate':
       return t('翻译没有完成。', 'Translation did not finish.')
+    case 'login':
+      return t('请先登录官方账号。', 'Sign in to the official account first.')
+    case 'quota':
+      return t(
+        '积分不足。可购买积分，或改用自备服务。不会自动切换。',
+        'Not enough credits. Buy credits or switch to your own service. The source will not change automatically.',
+      )
+    case 'banned':
+      return t('这个账号已被停用。', 'This account is disabled.')
+    case 'otp':
+      return t('验证码不正确或已过期。', 'The verification code is wrong or expired.')
+    case 'account':
+      return t('账号或积分请求没有完成。', 'The account or credits request did not finish.')
+    case 'aiSmall':
+      return t(
+        '选区太小，当前模型要求宽和高都大于 10 像素。',
+        'The selection is too small. This model needs both sides larger than 10 pixels.',
+      )
     case 'ai':
       return t('这次提问没有完成。', 'This question did not finish.')
     case 'aiUrl':

@@ -15,6 +15,8 @@ const MAX_PROMPT: usize = 4_000;
 const MAX_REPLY: usize = 100_000;
 const MAX_IMAGE: usize = 8_000_000;
 const MAX_SESSIONS: usize = 200;
+pub const BAILIAN_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+pub const BAILIAN_MODEL: &str = "qwen3-vl-plus";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Prefs {
@@ -36,6 +38,30 @@ pub struct Profile {
     pub model: String,
 }
 
+pub fn official_at(origin: &str) -> Prefs {
+    let origin = origin.trim().trim_end_matches('/').to_string();
+    Prefs {
+        url: origin.clone(),
+        model: BAILIAN_MODEL.into(),
+        active: "official".into(),
+        profiles: vec![Profile {
+            id: "official".into(),
+            name: "官方".into(),
+            url: origin,
+            model: BAILIAN_MODEL.into(),
+        }],
+    }
+}
+
+pub fn unset(prefs: &Prefs) -> bool {
+    prefs.url.trim().is_empty()
+        && prefs.model.trim().is_empty()
+        && prefs
+            .profiles
+            .iter()
+            .all(|profile| profile.url.trim().is_empty() && profile.model.trim().is_empty())
+}
+
 pub fn normalize(mut prefs: Prefs) -> Prefs {
     if prefs.profiles.is_empty() && (!prefs.url.trim().is_empty() || !prefs.model.trim().is_empty())
     {
@@ -50,7 +76,10 @@ pub fn normalize(mut prefs: Prefs) -> Prefs {
     prefs.profiles.retain(|profile| {
         !profile.id.trim().is_empty()
             && profile.id.len() <= 40
-            && profile.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && profile
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
             && profile.name.chars().count() <= 40
             && !profile.name.chars().any(char::is_control)
     });
@@ -63,10 +92,18 @@ pub fn normalize(mut prefs: Prefs) -> Prefs {
         prefs.model.clear();
         return prefs;
     }
-    if !prefs.profiles.iter().any(|profile| profile.id == prefs.active) {
+    if !prefs
+        .profiles
+        .iter()
+        .any(|profile| profile.id == prefs.active)
+    {
         prefs.active = prefs.profiles[0].id.clone();
     }
-    if let Some(profile) = prefs.profiles.iter().find(|profile| profile.id == prefs.active) {
+    if let Some(profile) = prefs
+        .profiles
+        .iter()
+        .find(|profile| profile.id == prefs.active)
+    {
         prefs.url = profile.url.clone();
         prefs.model = profile.model.clone();
     }
@@ -80,10 +117,9 @@ pub fn profile_id(name: &str) -> Result<String> {
     }
     Ok(format!(
         "p{:x}",
-        name.bytes()
-            .fold(0xcbf29ce484222325u64, |hash, byte| hash
-                .wrapping_mul(0x100000001b3)
-                .wrapping_add(u64::from(byte)))
+        name.bytes().fold(0xcbf29ce484222325u64, |hash, byte| hash
+            .wrapping_mul(0x100000001b3)
+            .wrapping_add(u64::from(byte)))
             ^ (name.len() as u64)
     ))
 }
@@ -200,23 +236,36 @@ pub fn payload(
     .map_err(|_| "ai")
 }
 
+fn content_text(value: &serde_json::Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        let text = text.trim();
+        return (!text.is_empty()).then(|| text.to_string());
+    }
+    let mut text = String::new();
+    for item in value.as_array()? {
+        if let Some(part) = item.get("text").and_then(|part| part.as_str()) {
+            text.push_str(part);
+        }
+    }
+    let text = text.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 pub fn reply_from_json(body: &str) -> Result<String> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|_| "ai")?;
     let text = value
         .pointer("/choices/0/message/content")
-        .and_then(|item| item.as_str())
+        .and_then(content_text)
         .or_else(|| {
             value
                 .pointer("/choices/0/delta/content")
-                .and_then(|item| item.as_str())
+                .and_then(content_text)
         })
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
         .ok_or("ai")?;
     if text.chars().count() > MAX_REPLY {
         return Err("ai");
     }
-    Ok(text.to_string())
+    Ok(text)
 }
 
 pub fn apply_sse(buffer: &mut String, chunk: &str, reply: &mut String) -> Result<bool> {
@@ -242,15 +291,28 @@ pub fn apply_sse(buffer: &mut String, chunk: &str, reply: &mut String) -> Result
         let value: serde_json::Value = serde_json::from_str(data).map_err(|_| "ai")?;
         if let Some(text) = value
             .pointer("/choices/0/delta/content")
-            .and_then(|item| item.as_str())
+            .and_then(content_text)
         {
-            reply.push_str(text);
+            reply.push_str(&text);
             if reply.chars().count() > MAX_REPLY {
                 return Err("ai");
             }
         }
     }
     Ok(done)
+}
+
+pub fn image_ready(url: &str, width: u32, height: u32) -> Result<()> {
+    if (url.contains(BAILIAN_URL)
+        || crate::account::official_url(url, crate::account::DEFAULT_ORIGIN)
+        || url.contains("127.0.0.1")
+        || url.contains("localhost"))
+        && (width < 11 || height < 11)
+    {
+        Err("aiSmall")
+    } else {
+        Ok(())
+    }
 }
 
 pub fn encode_image(image: &RgbaImage) -> Result<Vec<u8>> {
@@ -590,6 +652,30 @@ mod tests {
             "https://api.example/v1/chat/completions"
         );
         assert_eq!(chat_url("http://example.com/v1"), Err("aiUrl"));
+        assert_eq!(
+            chat_url(BAILIAN_URL).unwrap(),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        );
+        let official = official_at(crate::account::DEFAULT_ORIGIN);
+        assert_eq!(official.model, BAILIAN_MODEL);
+        assert_eq!(official.url, crate::account::DEFAULT_ORIGIN);
+        assert_eq!(official.active, "official");
+        assert!(unset(&Prefs::default()));
+        assert!(!unset(&official));
+        assert_eq!(image_ready(BAILIAN_URL, 10, 20), Err("aiSmall"));
+        assert!(image_ready(BAILIAN_URL, 11, 11).is_ok());
+        assert_eq!(
+            image_ready(crate::account::DEFAULT_ORIGIN, 10, 20),
+            Err("aiSmall")
+        );
+        assert!(image_ready("https://api.example/v1", 1, 1).is_ok());
+        assert_eq!(
+            reply_from_json(
+                r#"{"choices":[{"message":{"content":[{"type":"text","text":"画面说明"}]}}]}"#
+            )
+            .unwrap(),
+            "画面说明"
+        );
     }
 
     #[test]
@@ -617,7 +703,8 @@ mod tests {
 
     #[test]
     fn old_prefs_become_one_profile_and_active_wins() {
-        let old: Prefs = serde_json::from_str(r#"{"url":"https://api.example/v1","model":"demo"}"#).unwrap();
+        let old: Prefs =
+            serde_json::from_str(r#"{"url":"https://api.example/v1","model":"demo"}"#).unwrap();
         let prefs = normalize(old);
         assert_eq!(prefs.profiles.len(), 1);
         assert_eq!(prefs.active, "default");
