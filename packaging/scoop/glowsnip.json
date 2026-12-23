@@ -1,12 +1,12 @@
 {
-  "version": "0.24.0",
+  "version": "0.26.0",
   "description": "Desktop screenshot tool with a glow selection border",
   "homepage": "https://github.com/zhouhua/GlowSnip",
   "license": "Proprietary",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/zhouhua/GlowSnip/releases/download/v0.24.0/GlowSnip-0.24.0-windows-x64.zip",
-      "hash": "f57051156ca7f8008ff0d643cebdeb61ace7935472940e8fe48498641e231e92"
+      "url": "https://github.com/zhouhua/GlowSnip/releases/download/v0.26.0/GlowSnip-0.26.0-windows-x64.zip",
+      "hash": "4b8f6e282f3821a99c15eb687c57416f2eeb3e8449e764f7c2d1b00bfe59617f"
     }
   },
   "bin": "GlowSnip.exe"

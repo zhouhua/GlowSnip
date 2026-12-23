@@ -1,6 +1,6 @@
 cask "glowsnip" do
-  version "0.24.0"
-  sha256 "638f68bb69e2227e1b8aa19f30df5ef903532df62a35329b6fe60fd8c51ac28f"
+  version "0.26.0"
+  sha256 "96ebb0749cde692708ec9b21bc80f0848877989266429c3ea2e825d0ffad405e"
   url "https://github.com/zhouhua/GlowSnip/releases/download/v#{version}/GlowSnip-#{version}-macOS-arm64.zip"
   name "GlowSnip"
   desc "Desktop screenshot tool with a glow selection border"
